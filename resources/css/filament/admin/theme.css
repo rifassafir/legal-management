@@ -1,0 +1,13 @@
+/*
+ * Custom theme entry-point for the admin panel. Filament's core CSS
+ * (imported below) only styles Filament's own Blade components; this file
+ * is where we pull in Tailwind proper so that plain utility classes used
+ * in our own custom pages/views (e.g. the Roles & Permission Matrix page)
+ * get compiled too. Built via Vite — see vite.config.js and
+ * AdminPanelProvider::panel()->viteTheme().
+ */
+@import '/vendor/filament/filament/resources/css/theme.css';
+
+/* Path is relative to THIS file (resources/css/filament/admin/), not the
+   project root — Tailwind's @config directive always resolves that way. */
+@config '../../../../tailwind.config.js';
