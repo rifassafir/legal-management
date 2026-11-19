@@ -50,6 +50,9 @@ class FileCaseController extends Controller
             'client_id' => ['required', 'exists:clients,id'],
             'workflow_template_id' => ['required', 'exists:workflow_templates,id'],
             'property_type' => ['required', 'string'],
+            'loan_type' => ['nullable', 'string'], // optional — not every file involves a loan
+            'sourcing_channel' => ['nullable', 'string'],
+            'sourced_by' => ['nullable', 'string'],
             'property_address' => ['nullable', 'string'],
             'district' => ['nullable', 'string'],
             'pincode' => ['nullable', 'string'],
@@ -64,13 +67,16 @@ class FileCaseController extends Controller
         $template = WorkflowTemplate::findOrFail($data['workflow_template_id']);
 
         $fileCase = FileCase::create(array_merge($data, [
-            'case_no' => 'LXT-'.now()->format('Y').'-'.str_pad((string) (FileCase::count() + 1), 4, '0', STR_PAD_LEFT),
+            'case_no' => FileCase::nextCaseNumber(),
             'current_stage_id' => $template->firstStage()->id,
             'status' => 'New',
             'branch_id' => $request->user()->branch_id,
             'created_by' => $request->user()->id,
+            'front_desk_user_id' => $request->user()->id,
             'stage_entered_at' => now(),
         ]));
+
+        $this->engine->openInitialStage($fileCase, $request->user());
 
         return new FileCaseResource($fileCase->load(['client', 'currentStage']));
     }
@@ -86,10 +92,11 @@ class FileCaseController extends Controller
 
         $data = $request->validate([
             'transition_id' => ['required', 'exists:workflow_transitions,id'],
+            'comment' => ['nullable', 'string', 'max:2000'],
         ]);
 
         $transition = WorkflowTransition::findOrFail($data['transition_id']);
-        $result = $this->engine->requestTransition($fileCase, $transition, $request->user());
+        $result = $this->engine->requestTransition($fileCase, $transition, $request->user(), $data['comment'] ?? null);
 
         return $result instanceof FileCase
             ? new FileCaseResource($result->load('currentStage'))

@@ -17,7 +17,7 @@ class RolesAndPermissionsSeeder extends Seeder
      */
     protected array $permissions = [
         'files.view', 'files.edit', 'files.approve',
-        'tasks.manage',
+        'tasks.manage', 'tasks.assign',
         'clients.manage',
         'staff.manage',
         'appointments.manage',
@@ -32,11 +32,11 @@ class RolesAndPermissionsSeeder extends Seeder
         ],
         'sub_admin' => [
             'label' => 'Sub-Admin (Branch)',
-            'permissions' => ['files.view', 'files.edit', 'files.approve', 'tasks.manage', 'clients.manage', 'staff.manage', 'appointments.manage', 'analytics.view'],
+            'permissions' => ['files.view', 'files.edit', 'files.approve', 'tasks.manage', 'tasks.assign', 'clients.manage', 'staff.manage', 'appointments.manage', 'analytics.view'],
         ],
         'manager' => [
             'label' => 'Manager',
-            'permissions' => ['files.view', 'files.edit', 'files.approve', 'tasks.manage', 'clients.manage', 'staff.manage', 'appointments.manage', 'analytics.view'],
+            'permissions' => ['files.view', 'files.edit', 'files.approve', 'tasks.manage', 'tasks.assign', 'clients.manage', 'staff.manage', 'appointments.manage', 'analytics.view'],
         ],
         'front_desk' => [
             'label' => 'Front Desk Executive',
@@ -44,7 +44,7 @@ class RolesAndPermissionsSeeder extends Seeder
         ],
         'advocate' => [
             'label' => 'Senior Advocate',
-            'permissions' => ['files.view', 'files.edit', 'files.approve', 'tasks.manage', 'appointments.manage', 'analytics.view'],
+            'permissions' => ['files.view', 'files.edit', 'files.approve', 'tasks.manage', 'tasks.assign', 'appointments.manage', 'analytics.view'],
         ],
         'paralegal' => [
             'label' => 'Paralegal / Staff',

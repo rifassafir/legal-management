@@ -62,6 +62,19 @@ class DemoDataSeeder extends Seeder
         );
         $qc->assignRole('quality_check');
 
+        // Reporting lines (used by leave approval: "reporting manager").
+        // Only fills blanks so manual changes are kept on re-seed.
+        foreach ([$paralegal, $frontDesk, $qc, $advocate] as $person) {
+            if (! $person->reports_to_id) {
+                $person->update(['reports_to_id' => $manager->id]);
+            }
+        }
+        foreach ([$manager, $subAdmin] as $person) {
+            if (! $person->reports_to_id) {
+                $person->update(['reports_to_id' => $admin->id]);
+            }
+        }
+
         $client = Client::firstOrCreate(
             ['email' => 'kavitha.reddy@example.com'],
             ['name' => 'Kavitha Reddy', 'phone' => '+91-90000-00001', 'city' => 'Hyderabad', 'branch_id' => $hyderabad->id]

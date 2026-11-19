@@ -4,14 +4,34 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Spatie\Activitylog\LogOptions;
+use Spatie\Activitylog\Traits\LogsActivity;
 
 class FileDocument extends Model
 {
-    protected $fillable = ['file_case_id', 'name', 'storage_path', 'checksum', 'version', 'is_received', 'uploaded_by'];
+    use LogsActivity;
+
+    public function getActivitylogOptions(): LogOptions
+    {
+        return LogOptions::defaults()
+            ->logOnly(['name', 'is_received', 'version', 'requested_at'])
+            ->logOnlyDirty()
+            ->dontSubmitEmptyLogs()
+            ->useLogName('document');
+    }
+
+    protected $fillable = [
+        'file_case_id', 'name', 'storage_path', 'checksum', 'version', 'is_received', 'uploaded_by',
+        'requested_at', 'client_notified_at',
+    ];
 
     protected function casts(): array
     {
-        return ['is_received' => 'boolean'];
+        return [
+            'is_received' => 'boolean',
+            'requested_at' => 'datetime',
+            'client_notified_at' => 'datetime',
+        ];
     }
 
     public function fileCase(): BelongsTo

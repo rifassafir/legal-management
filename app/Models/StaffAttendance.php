@@ -12,7 +12,11 @@ class StaffAttendance extends Model
         'user_id', 'work_date', 'work_mode', 'clock_in', 'clock_out',
         'clock_in_lat', 'clock_in_lng', 'clock_in_label',
         'clock_out_lat', 'clock_out_lng',
-        'worked_minutes', 'break_minutes', 'status', 'notes',
+        'worked_minutes', 'break_minutes', 'status', 'notes', 'leave_request_id',
+    ];
+
+    public const STATUSES = [
+        'present' => 'Present', 'late' => 'Late', 'half_day' => 'Half Day', 'absent' => 'Absent', 'on_leave' => 'On Leave',
     ];
 
     protected function casts(): array
@@ -27,6 +31,16 @@ class StaffAttendance extends Model
     public function user(): BelongsTo
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function leaveRequest(): BelongsTo
+    {
+        return $this->belongsTo(LeaveRequest::class);
+    }
+
+    public function isOnLeave(): bool
+    {
+        return $this->status === 'on_leave' && ! $this->clock_in;
     }
 
     public function breaks(): HasMany

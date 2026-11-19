@@ -12,6 +12,7 @@ class DatabaseSeeder extends Seeder
             RolesAndPermissionsSeeder::class,
             WorkflowTemplateSeeder::class,
             DemoDataSeeder::class,
+            LeaveSeeder::class,
         ]);
     }
 }

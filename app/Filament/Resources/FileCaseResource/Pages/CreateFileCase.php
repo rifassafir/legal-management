@@ -17,9 +17,7 @@ class CreateFileCase extends CreateRecord
      */
     protected function mutateFormDataBeforeCreate(array $data): array
     {
-        $data['case_no'] = 'LXT-'.now()->format('Y').'-'.str_pad(
-            (string) (\App\Models\FileCase::count() + 1), 4, '0', STR_PAD_LEFT
-        );
+        $data['case_no'] = \App\Models\FileCase::nextCaseNumber();
 
         $template = WorkflowTemplate::findOrFail($data['workflow_template_id']);
         $data['current_stage_id'] = $template->firstStage()->id;

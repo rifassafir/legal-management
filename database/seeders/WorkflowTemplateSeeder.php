@@ -21,6 +21,87 @@ class WorkflowTemplateSeeder extends Seeder
     {
         $this->seedResidentialTemplate();
         $this->seedBankLoanVerificationTemplate();
+        $this->seedSaleDeedRegistrationTemplate();
+    }
+
+    /**
+     * Property registration (Sale Deed): from collecting the parties'
+     * documents, through drafting and QC, to presenting the deed at the
+     * Sub-Registrar's office and handing over the registered copy.
+     *
+     * Gates: the draft can't reach QC without the QC team's approval, and
+     * nothing goes to the Sub-Registrar without an advocate's sign-off.
+     * Back-edges cover the two common loops: QC rejects the draft, or the
+     * parties ask for changes to it.
+     */
+    protected function seedSaleDeedRegistrationTemplate(): void
+    {
+        $advocateRole = Role::where('name', 'advocate')->first();
+        $qcRole = Role::where('name', 'quality_check')->first();
+
+        $template = WorkflowTemplate::firstOrCreate(
+            ['name' => 'Registration — Sale Deed'],
+            ['case_type' => 'Registration', 'is_active' => true, 'is_default' => false]
+        );
+
+        $stagesConfig = [
+            ['name' => 'Intake & Document Collection', 'sla_hours' => 48, 'icon' => 'fa-inbox', 'requires_role_id' => null],
+            ['name' => 'Title & Document Verification', 'sla_hours' => 48, 'icon' => 'fa-magnifying-glass', 'requires_role_id' => null],
+            ['name' => 'Sale Deed Drafting', 'sla_hours' => 48, 'icon' => 'fa-file-pen', 'requires_role_id' => null],
+            ['name' => 'Draft Quality Check', 'sla_hours' => 24, 'icon' => 'fa-shield-check', 'requires_role_id' => $qcRole?->id],
+            ['name' => 'Draft Approval by Parties', 'sla_hours' => 72, 'icon' => 'fa-handshake', 'requires_role_id' => null],
+            ['name' => 'Stamp Duty & Registration Fee Payment', 'sla_hours' => 24, 'icon' => 'fa-indian-rupee-sign', 'requires_role_id' => null],
+            ['name' => 'Engrossment & Sub-Registrar Slot Booking', 'sla_hours' => 48, 'icon' => 'fa-calendar-check', 'requires_role_id' => null],
+            ['name' => 'Sub-Registrar Submission & Execution', 'sla_hours' => 8, 'icon' => 'fa-building-columns', 'requires_role_id' => $advocateRole?->id],
+            ['name' => 'Registered Deed Collection', 'sla_hours' => 72, 'icon' => 'fa-file-signature', 'requires_role_id' => null],
+            ['name' => 'Handover to Client', 'sla_hours' => 0, 'icon' => 'fa-box-archive', 'requires_role_id' => null],
+        ];
+
+        $stages = [];
+        foreach ($stagesConfig as $i => $cfg) {
+            $stages[] = WorkflowStage::firstOrCreate(
+                ['workflow_template_id' => $template->id, 'order' => $i],
+                array_merge($cfg, ['workflow_template_id' => $template->id])
+            );
+        }
+
+        $labels = [
+            1 => 'Send for Title Verification',
+            2 => 'Start Drafting',
+            3 => 'Submit Draft for QC',
+            4 => 'Share Draft with Parties',
+            5 => 'Draft Approved — Collect Stamp Duty',
+            6 => 'Fees Paid — Book Sub-Registrar Slot',
+            7 => 'Present at Sub-Registrar',
+            8 => 'Registered — Collect Deed',
+            9 => 'Hand Over to Client',
+        ];
+
+        for ($i = 0; $i < count($stages) - 1; $i++) {
+            WorkflowTransition::firstOrCreate([
+                'workflow_template_id' => $template->id,
+                'from_stage_id' => $stages[$i]->id,
+                'to_stage_id' => $stages[$i + 1]->id,
+            ], [
+                'action_label' => $labels[$i + 1],
+                'requires_approval' => in_array($i + 1, [3, 7], true), // into QC, into Sub-Registrar
+            ]);
+        }
+
+        foreach ([
+            [3, 2, 'Return — Failed QC'],                   // QC -> Drafting
+            [4, 2, 'Parties Requested Changes'],            // Party approval -> Drafting
+            [1, 0, 'Return — Documents Missing'],           // Verification -> Collection
+        ] as [$from, $to, $label]) {
+            WorkflowTransition::firstOrCreate([
+                'workflow_template_id' => $template->id,
+                'from_stage_id' => $stages[$from]->id,
+                'to_stage_id' => $stages[$to]->id,
+            ], [
+                'action_label' => $label,
+                'requires_approval' => false,
+            ]);
+        }
     }
 
     protected function seedResidentialTemplate(): void

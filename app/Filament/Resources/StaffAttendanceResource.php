@@ -69,15 +69,16 @@ class StaffAttendanceResource extends Resource
                 TextColumn::make('worked_minutes')->label('Hours')
                     ->formatStateUsing(fn (?int $state) => StaffAttendance::formatMinutes($state)),
                 TextColumn::make('clock_in_label')->label('Location')->placeholder('—')->toggleable(),
-                TextColumn::make('status')->badge()->color(fn (string $state) => match ($state) {
-                    'present' => 'success', 'late' => 'warning', 'half_day' => 'gray', default => 'danger',
-                }),
+                TextColumn::make('status')->badge()
+                    ->formatStateUsing(fn (string $state) => StaffAttendance::STATUSES[$state] ?? $state)
+                    ->color(fn (string $state) => match ($state) {
+                        'present' => 'success', 'late' => 'warning', 'half_day' => 'gray', 'on_leave' => 'info', default => 'danger',
+                    })
+                    ->description(fn (StaffAttendance $record) => $record->leave_request_id ? $record->leaveRequest?->leaveType?->name : null),
             ])
             ->filters([
                 SelectFilter::make('work_mode')->options(['office' => 'Office', 'wfh' => 'WFH', 'field' => 'Field']),
-                SelectFilter::make('status')->options([
-                    'present' => 'Present', 'late' => 'Late', 'half_day' => 'Half Day', 'absent' => 'Absent',
-                ]),
+                SelectFilter::make('status')->options(StaffAttendance::STATUSES),
                 Filter::make('work_date')->form([
                     \Filament\Forms\Components\DatePicker::make('from'),
                     \Filament\Forms\Components\DatePicker::make('until'),

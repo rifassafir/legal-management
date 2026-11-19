@@ -7,6 +7,7 @@ use App\Filament\Resources\FileCaseResource\RelationManagers\ApprovalsRelationMa
 use App\Filament\Resources\FileCaseResource\RelationManagers\AppointmentsRelationManager;
 use App\Filament\Resources\FileCaseResource\RelationManagers\DocumentsRelationManager;
 use App\Filament\Resources\FileCaseResource\RelationManagers\StageHistoryRelationManager;
+use App\Filament\Resources\FileCaseResource\RelationManagers\TasksRelationManager;
 use App\Filament\Support\ScopesToCurrentUser;
 use App\Models\FileCase;
 use App\Models\User;
@@ -27,6 +28,7 @@ use Filament\Tables\Actions\Action;
 use Filament\Tables\Actions\EditAction;
 use Filament\Tables\Actions\ViewAction;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Filters\Filter;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
@@ -53,21 +55,113 @@ class FileCaseResource extends Resource
         return static::scopeQueryToCurrentUser(parent::getEloquentQuery());
     }
 
+    /** Public entry to the branch scoping used by this resource (for other resources' selects). */
+    public static function applyScope(Builder $query): Builder
+    {
+        return static::scopeQueryToCurrentUser($query);
+    }
+
+    /** Top-bar global search covers the same fields as the registry search box. */
+    public static function getGloballySearchableAttributes(): array
+    {
+        return [
+            'case_no', 'property_address', 'district', 'property_type', 'loan_type', 'sourced_by',
+            'client.name', 'client.phone', 'advocate.name', 'paralegal.name', 'template.name',
+        ];
+    }
+
+    public static function getGlobalSearchResultDetails(\Illuminate\Database\Eloquent\Model $record): array
+    {
+        return array_filter([
+            'Client' => $record->client?->name,
+            'Property' => $record->property_address,
+            'Stage' => $record->currentStage?->name,
+        ]);
+    }
+
+    public static function getGlobalSearchEloquentQuery(): Builder
+    {
+        return static::getEloquentQuery()->with(['client', 'currentStage']);
+    }
+
+    /**
+     * One search box, every field people actually search by: case no.,
+     * property (address/district/pincode/type), assigned personnel
+     * (advocate, paralegal, front desk, sourced-by), file type (workflow
+     * template, loan type), client (name/phone/email) and current stage.
+     * Multi-word queries must match every word, so "Priya Hitech" finds
+     * Priya's file in Hitech City.
+     */
+    public static function applyRegistrySearch(Builder $query, string $search): Builder
+    {
+        $like = '%'.str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $search).'%';
+
+        return $query->where(function (Builder $q) use ($like) {
+            foreach ([
+                'case_no', 'property_address', 'district', 'pincode', 'property_type', 'loan_type',
+                'bank_name', 'sourced_by', 'sourcing_channel', 'status',
+            ] as $column) {
+                $q->orWhere($column, 'like', $like);
+            }
+
+            $q->orWhereHas('client', fn (Builder $c) => $c->where('name', 'like', $like)
+                ->orWhere('phone', 'like', $like)->orWhere('email', 'like', $like))
+                ->orWhereHas('advocate', fn (Builder $u) => $u->where('name', 'like', $like))
+                ->orWhereHas('paralegal', fn (Builder $u) => $u->where('name', 'like', $like))
+                ->orWhereHas('frontDeskUser', fn (Builder $u) => $u->where('name', 'like', $like))
+                ->orWhereHas('template', fn (Builder $t) => $t->where('name', 'like', $like)->orWhere('case_type', 'like', $like))
+                ->orWhereHas('currentStage', fn (Builder $st) => $st->where('name', 'like', $like));
+        });
+    }
+
     public static function form(Form $form): Form
     {
         return $form->schema([
             Section::make('Case Details')->columns(2)->schema([
                 TextInput::make('case_no')->label('Case No.')->disabled()->dehydrated(false)
                     ->placeholder('Auto-generated on save'),
-                Select::make('client_id')->relationship('client', 'name')->searchable()->required(),
-                Select::make('workflow_template_id')->relationship('template', 'name')
-                    ->label('Workflow Template')->required()->live()
-                    ->helperText('Determines which stages this file will move through.'),
+                // Pick an existing client, or add one on the spot with "+"
+                // (no trip to the Clients page). Search covers name, phone
+                // and email; labels show the phone to tell namesakes apart.
+                Select::make('client_id')->label('Client')
+                    ->relationship('client', 'name', fn (Builder $query) => ClientResource::applyScope($query))
+                    ->getOptionLabelFromRecordUsing(fn (\App\Models\Client $record) => $record->name.($record->phone ? " — {$record->phone}" : ''))
+                    ->searchable(['name', 'phone', 'email'])
+                    ->preload()
+                    ->required()
+                    ->createOptionForm(fn () => ClientResource::formSchema())
+                    ->createOptionModalHeading('New client')
+                    ->createOptionAction(fn (\Filament\Forms\Components\Actions\Action $action) => $action
+                        ->label('Add new client')->tooltip('Add new client')->modalWidth('2xl')
+                        ->visible(fn () => auth()->user()->hasEffectivePermission('clients.manage')))
+                    ->createOptionUsing(fn (array $data) => \App\Models\Client::create($data)->getKey())
+                    ->editOptionForm(fn () => ClientResource::formSchema())
+                    ->editOptionAction(fn (\Filament\Forms\Components\Actions\Action $action) => $action
+                        ->tooltip('Edit client details')->modalWidth('2xl')
+                        ->visible(fn () => auth()->user()->hasEffectivePermission('clients.manage')))
+                    ->helperText(fn () => auth()->user()->hasEffectivePermission('clients.manage')
+                        ? 'Not in the list? Use + to add the client here.'
+                        : null),
+                Select::make('workflow_template_id')
+                    ->relationship('template', 'name', fn (Builder $query, string $operation) => $operation === 'create'
+                        ? $query->where('is_active', true)
+                        : $query)
+                    ->label('Workflow Template')->required()
+                    ->default(fn () => \App\Models\WorkflowTemplate::where('is_default', true)->value('id'))
+                    // Changing the template after creation would leave the
+                    // file on a stage that belongs to a different workflow.
+                    ->disabledOn('edit')
+                    ->helperText(fn (string $operation) => $operation === 'edit'
+                        ? 'Fixed once the file is created — its stage history belongs to this workflow.'
+                        : 'Determines the steps (stages) this file will go through.'),
                 Select::make('property_type')->options([
                     'Apartment' => 'Apartment', 'Residential' => 'Residential',
                     'Agricultural' => 'Agricultural', 'Commercial' => 'Commercial',
                 ])->required(),
-                Select::make('loan_type')->label('Loan Type')->required()->options([
+                Select::make('loan_type')->label('Loan Type')
+                    ->placeholder('Not applicable')
+                    ->helperText('Leave blank if the file does not involve a loan (e.g. sale deed registration).')
+                    ->options([
                     'Housing Loan' => 'Housing Loan',
                     'Purchase Loan' => 'Purchase Loan',
                     'Mortgage Loan' => 'Mortgage Loan',
@@ -83,26 +177,47 @@ class FileCaseResource extends Resource
                 TextInput::make('district'),
                 TextInput::make('pincode')->maxLength(10),
                 TextInput::make('bank_name'),
-                TextInput::make('loan_amount')->numeric()->prefix('₹'),
+                TextInput::make('loan_amount')->numeric()->minValue(0)->prefix('₹'),
                 Select::make('priority')->options(['Low' => 'Low', 'Medium' => 'Medium', 'High' => 'High'])->default('Medium'),
-                Select::make('advocate_id')->label('Advocate')
-                    ->options(fn () => User::role('advocate')->pluck('name', 'id'))->searchable(),
-                Select::make('paralegal_id')->label('Paralegal')
-                    ->options(fn () => User::role('paralegal')->pluck('name', 'id'))->searchable(),
+                static::staffSelect('advocate_id', 'Advocate', 'advocate'),
+                static::staffSelect('paralegal_id', 'Paralegal', 'paralegal'),
                 Textarea::make('notes')->columnSpanFull(),
             ]),
         ]);
+    }
+
+    /**
+     * Advocate / paralegal picker: only active people with that role can be
+     * chosen (checked server-side too). On edit, whoever is already on the
+     * file stays valid even if since suspended, so unrelated edits still save.
+     */
+    protected static function staffSelect(string $field, string $label, string $role): Select
+    {
+        $eligible = fn (?FileCase $record) => User::role($role)
+            ->where(fn (Builder $q) => $q->where('status', 'active')
+                ->when($record?->{$field}, fn (Builder $q, $current) => $q->orWhere('users.id', $current)));
+
+        return Select::make($field)->label($label)
+            ->options(fn (?FileCase $record) => $eligible($record)->orderBy('name')->pluck('name', 'id'))
+            ->searchable()
+            ->in(fn (?FileCase $record) => $eligible($record)->pluck('users.id')->all());
     }
 
     public static function table(Table $table): Table
     {
         return $table
             ->columns([
-                TextColumn::make('case_no')->label('Case No.')->fontFamily('mono')->searchable(),
-                TextColumn::make('client.name')->label('Client')->searchable()
+                // The single searchable column carries the full registry
+                // search (see applyRegistrySearch) so search coverage never
+                // depends on which columns happen to be visible.
+                TextColumn::make('case_no')->label('Case No.')->fontFamily('mono')->sortable()
+                    ->searchable(query: fn (Builder $query, string $search) => static::applyRegistrySearch($query, $search)),
+                TextColumn::make('client.name')->label('Client')
                     ->description(fn (FileCase $r) => $r->property_address),
+                TextColumn::make('template.name')->label('File Type')->toggleable()->wrap()
+                    ->description(fn (FileCase $r) => $r->property_type),
                 TextColumn::make('currentStage.name')->label('Stage')->badge()->color('warning'),
-                TextColumn::make('loan_type')->label('Loan Type')->toggleable()->placeholder('—'),
+                TextColumn::make('loan_type')->label('Loan Type')->toggleable()->placeholder('N/A'),
                 TextColumn::make('status')->badge()->color(fn (string $state) => match ($state) {
                     'Completed' => 'success',
                     'Pending Approval' => 'warning',
@@ -112,16 +227,38 @@ class FileCaseResource extends Resource
                 TextColumn::make('priority')->badge()->color(fn (string $state) => match ($state) {
                     'High' => 'danger', 'Medium' => 'warning', default => 'success',
                 }),
-                TextColumn::make('advocate.name')->label('Advocate')->toggleable(),
-                TextColumn::make('updated_at')->since()->label('Updated'),
+                TextColumn::make('advocate.name')->label('Advocate')->toggleable()->placeholder('Unassigned'),
+                TextColumn::make('paralegal.name')->label('Paralegal')->toggleable()->placeholder('Unassigned'),
+                TextColumn::make('sourced_by')->label('Sourced By')->toggleable(isToggledHiddenByDefault: true)->placeholder('—'),
+                TextColumn::make('updated_at')->since()->label('Updated')->sortable()
+                    ->description(fn (FileCase $r) => $r->updater ? 'by '.$r->updater->name : null),
             ])
+            // Status itself is driven by the tabs above the table (see
+            // ListFileCases::getTabs) so there is exactly one status control.
             ->filters([
-                SelectFilter::make('status')->options([
-                    'New' => 'New', 'On Track' => 'On Track', 'Pending Approval' => 'Pending Approval',
-                    'Pending Clarification' => 'Pending Clarification', 'Completed' => 'Completed',
-                ]),
+                Filter::make('assigned_to_me')->label('Assigned to me')->toggle()
+                    ->query(fn (Builder $query) => $query->assignedTo(auth()->id())),
+                Filter::make('sla_breached')->label('SLA breached')->toggle()
+                    ->query(fn (Builder $query) => $query->slaBreached()),
+                Filter::make('completed_this_month')->label('Completed this month')->toggle()
+                    ->query(fn (Builder $query) => $query->completedThisMonth()),
+                SelectFilter::make('workflow_template_id')->label('File Type')
+                    ->relationship('template', 'name'),
+                // Stage list grouped by workflow — also the target of the
+                // dashboard "Case Pipeline" chart's bar clicks.
+                SelectFilter::make('current_stage_id')->label('Stage')
+                    ->options(fn () => \App\Models\WorkflowStage::with('template')->orderBy('workflow_template_id')->orderBy('order')->get()
+                        ->groupBy(fn ($stage) => $stage->template?->name ?? 'Other')
+                        ->map(fn ($stages) => $stages->pluck('name', 'id')->all())
+                        ->all())
+                    ->searchable(),
+                SelectFilter::make('advocate_id')->label('Advocate')
+                    ->options(fn () => User::role('advocate')->pluck('name', 'id'))->searchable(),
+                SelectFilter::make('paralegal_id')->label('Paralegal')
+                    ->options(fn () => User::role('paralegal')->pluck('name', 'id'))->searchable(),
                 SelectFilter::make('priority')->options(['Low' => 'Low', 'Medium' => 'Medium', 'High' => 'High']),
             ])
+            ->modifyQueryUsing(fn (Builder $query) => $query->with(['client', 'template', 'currentStage', 'advocate', 'paralegal', 'updater']))
             ->actions([
                 ViewAction::make(),
                 EditAction::make(),
@@ -204,11 +341,7 @@ class FileCaseResource extends Resource
                     })
                     ->action(function (FileCase $record, array $data) {
                         $transition = WorkflowTransition::findOrFail($data['transition_id']);
-                        $result = app(WorkflowEngine::class)->requestTransition($record, $transition, auth()->user());
-
-                        if ($result instanceof \App\Models\FileApproval && ! empty($data['comment'])) {
-                            $result->update(['comment' => $data['comment']]);
-                        }
+                        $result = app(WorkflowEngine::class)->requestTransition($record, $transition, auth()->user(), $data['comment'] ?? null);
 
                         Notification::make()
                             ->title($result instanceof FileCase ? 'Stage updated' : 'Approval requested')
@@ -225,6 +358,7 @@ class FileCaseResource extends Resource
     public static function getRelations(): array
     {
         return [
+            TasksRelationManager::class,
             DocumentsRelationManager::class,
             AppointmentsRelationManager::class,
             ApprovalsRelationManager::class,

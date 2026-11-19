@@ -183,7 +183,8 @@
                                     'bg-amber-50 text-amber-700' => $row->status === 'late',
                                     'bg-orange-50 text-orange-700' => $row->status === 'half_day',
                                     'bg-rose-50 text-rose-700' => $row->status === 'absent',
-                                ])>{{ str_replace('_', ' ', ucfirst($row->status)) }}</span>
+                                    'bg-indigo-50 text-indigo-700' => $row->status === 'on_leave',
+                                ])>{{ \App\Models\StaffAttendance::STATUSES[$row->status] ?? $row->status }}</span>
                             </td>
                         </tr>
                     @empty

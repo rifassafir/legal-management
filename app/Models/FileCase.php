@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\TracksUserStamps;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -10,14 +12,23 @@ use Spatie\Activitylog\Traits\LogsActivity;
 
 class FileCase extends Model
 {
-    use LogsActivity;
+    use LogsActivity, TracksUserStamps;
+
+    public const STATUSES = [
+        'New' => 'New',
+        'On Track' => 'On Track',
+        'Pending Approval' => 'Pending Approval',
+        'Pending Clarification' => 'Pending Clarification',
+        'Under Review' => 'Under Review',
+        'Completed' => 'Completed',
+    ];
 
     protected $fillable = [
         'case_no', 'branch_id', 'client_id', 'workflow_template_id', 'current_stage_id',
         'property_type', 'loan_type', 'sourcing_channel', 'sourced_by',
         'property_address', 'district', 'pincode', 'bank_name', 'loan_amount',
-        'priority', 'status', 'advocate_id', 'paralegal_id', 'created_by', 'front_desk_user_id',
-        'notes', 'stage_entered_at',
+        'priority', 'status', 'advocate_id', 'paralegal_id', 'created_by', 'updated_by', 'front_desk_user_id',
+        'notes', 'stage_entered_at', 'completed_at',
     ];
 
     protected function casts(): array
@@ -25,14 +36,38 @@ class FileCase extends Model
         return [
             'loan_amount' => 'decimal:2',
             'stage_entered_at' => 'datetime',
+            'completed_at' => 'datetime',
         ];
+    }
+
+    protected static function booted(): void
+    {
+        // Tell people when they're put on a file (at creation or later).
+        static::created(function (FileCase $file) {
+            \App\Services\Notifier::fileAssigned($file, $file->advocate, 'advocate');
+            \App\Services\Notifier::fileAssigned($file, $file->paralegal, 'paralegal');
+        });
+
+        static::updated(function (FileCase $file) {
+            if ($file->wasChanged('advocate_id')) {
+                \App\Services\Notifier::fileAssigned($file, $file->advocate()->first(), 'advocate');
+            }
+            if ($file->wasChanged('paralegal_id')) {
+                \App\Services\Notifier::fileAssigned($file, $file->paralegal()->first(), 'paralegal');
+            }
+        });
     }
 
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
-            ->logOnly(['status', 'current_stage_id', 'priority', 'advocate_id', 'notes'])
+            ->logOnly([
+                'status', 'current_stage_id', 'priority', 'advocate_id', 'paralegal_id', 'client_id',
+                'property_type', 'loan_type', 'sourcing_channel', 'sourced_by', 'property_address',
+                'district', 'pincode', 'bank_name', 'loan_amount', 'notes',
+            ])
             ->logOnlyDirty()
+            ->dontSubmitEmptyLogs()
             ->useLogName('file_case');
     }
 
@@ -105,6 +140,49 @@ class FileCase extends Model
         return $this->stageHistory()
             ->get()
             ->sum(fn (FileStageHistory $h) => $h->duration_minutes ?? $h->entered_at->diffInMinutes(now()));
+    }
+
+    public function slaBreaches(): HasMany
+    {
+        return $this->hasMany(StageSlaBreach::class);
+    }
+
+    /** Files still moving through the workflow. */
+    public function scopeActive(Builder $query): Builder
+    {
+        return $query->where('status', '!=', 'Completed');
+    }
+
+    /** Files with an unresolved SLA breach — same definition the dashboard counts. */
+    public function scopeSlaBreached(Builder $query): Builder
+    {
+        return $query->whereHas('slaBreaches', fn (Builder $q) => $q->where('resolved', false));
+    }
+
+    public function scopeCompletedThisMonth(Builder $query): Builder
+    {
+        return $query->where('status', 'Completed')
+            ->whereBetween('completed_at', [now()->startOfMonth(), now()->endOfMonth()]);
+    }
+
+    /** Files where the given user is the advocate or paralegal. */
+    public function scopeAssignedTo(Builder $query, int $userId): Builder
+    {
+        return $query->where(fn (Builder $q) => $q->where('advocate_id', $userId)->orWhere('paralegal_id', $userId));
+    }
+
+    /**
+     * Collision-safe case number: based on the highest existing sequence for
+     * the year rather than a row count, so deleting a file can never cause
+     * the next one to reuse an existing (unique) number.
+     */
+    public static function nextCaseNumber(): string
+    {
+        $prefix = 'LXT-'.now()->format('Y').'-';
+        $last = static::where('case_no', 'like', $prefix.'%')->orderByDesc('case_no')->value('case_no');
+        $next = $last ? ((int) substr($last, strlen($prefix))) + 1 : 1;
+
+        return $prefix.str_pad((string) $next, 4, '0', STR_PAD_LEFT);
     }
 
     public function pendingApproval(): ?FileApproval

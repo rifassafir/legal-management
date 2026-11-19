@@ -34,13 +34,13 @@ class WorkflowEngine
      * requires_approval, this only opens a pending FileApproval instead of
      * moving the stage — the actual move happens in decide().
      */
-    public function requestTransition(FileCase $file, WorkflowTransition $transition, User $actor): FileApproval|FileCase
+    public function requestTransition(FileCase $file, WorkflowTransition $transition, User $actor, ?string $comment = null): FileApproval|FileCase
     {
         if ($transition->from_stage_id !== $file->current_stage_id) {
             throw ValidationException::withMessages(['stage' => 'That transition is no longer valid for this file\'s current stage.']);
         }
 
-        return DB::transaction(function () use ($file, $transition, $actor) {
+        return DB::transaction(function () use ($file, $transition, $actor, $comment) {
             if (! $transition->requires_approval) {
                 return $this->moveStage($file, $transition->to_stage_id, $actor);
             }
@@ -50,11 +50,18 @@ class WorkflowEngine
                 'workflow_stage_id' => $transition->to_stage_id,
                 'requested_by' => $actor->id,
                 'decision' => 'pending',
+                'comment' => filled($comment) ? $comment : null,
             ]);
 
             $file->update(['status' => 'Pending Approval']);
 
-            // In production: dispatch(new NotifyApprovers($file, $transition));
+            $this->audit($file, $actor, 'approval_requested', "Requested approval to move to {$transition->toStage->name}", [
+                'from_stage' => $file->currentStage?->name,
+                'to_stage' => $transition->toStage->name,
+            ]);
+
+            Notifier::approvalRequested($approval);
+
             return $approval;
         });
     }
@@ -79,6 +86,14 @@ class WorkflowEngine
 
             $file = $approval->fileCase;
 
+            $this->audit($file, $approver, 'approval_'.$decision, match ($decision) {
+                'approved' => "Approved move to {$approval->stage->name}",
+                'rejected' => "Rejected move to {$approval->stage->name}",
+                default => "Requested clarification before {$approval->stage->name}",
+            }, array_filter(['comment' => $comment, 'requested_by' => $approval->requester?->name]));
+
+            Notifier::approvalDecided($approval, $decision, $approver);
+
             if ($decision === 'approved') {
                 $this->moveStage($file, $approval->workflow_stage_id, $approver);
             } elseif ($decision === 'clarification_requested') {
@@ -95,6 +110,7 @@ class WorkflowEngine
     {
         $toStage = $file->template->stages()->findOrFail($toStageId);
         $isFinal = $toStage->isFinal();
+        $fromStageName = $file->currentStage?->name;
 
         $this->closeCurrentStageHistory($file);
 
@@ -102,7 +118,18 @@ class WorkflowEngine
             'current_stage_id' => $toStageId,
             'status' => $isFinal ? 'Completed' : 'On Track',
             'stage_entered_at' => now(),
+            'completed_at' => $isFinal ? now() : null,
         ]);
+
+        // The stage the file just left can no longer be "in breach".
+        \App\Models\StageSlaBreach::where('file_case_id', $file->id)->where('resolved', false)->update(['resolved' => true]);
+
+        $this->audit($file, $actor, 'stage_moved', "Moved from {$fromStageName} to {$toStage->name}", [
+            'from_stage' => $fromStageName,
+            'to_stage' => $toStage->name,
+        ]);
+
+        Notifier::stageMoved($file->fresh(), $fromStageName, $toStage, $actor);
 
         $this->openStageHistory($file->fresh(), $toStageId, $actor);
 
@@ -118,6 +145,21 @@ class WorkflowEngine
     public function openInitialStage(FileCase $file, ?User $actor = null): void
     {
         $this->openStageHistory($file, $file->current_stage_id, $actor);
+    }
+
+    /**
+     * Human-readable audit entry for the file's trail, attributed to the
+     * user who actually took the action (not necessarily the logged-in
+     * user, e.g. when invoked from the API).
+     */
+    protected function audit(FileCase $file, ?User $actor, string $event, string $description, array $properties = []): void
+    {
+        activity('workflow')
+            ->performedOn($file)
+            ->causedBy($actor)
+            ->event($event)
+            ->withProperties($properties)
+            ->log($description);
     }
 
     protected function openStageHistory(FileCase $file, int $stageId, ?User $actor = null): void
@@ -170,7 +212,7 @@ class WorkflowEngine
                         ->where('workflow_stage_id', $file->current_stage_id)
                         ->exists();
 
-                    \App\Models\StageSlaBreach::firstOrCreate([
+                    $breach = \App\Models\StageSlaBreach::firstOrCreate([
                         'file_case_id' => $file->id,
                         'workflow_stage_id' => $file->current_stage_id,
                         'resolved' => false,
@@ -178,6 +220,11 @@ class WorkflowEngine
                         'breached_at' => now(),
                         'escalated_to' => $file->advocate_id,
                     ]);
+
+                    // Only on the first detection, not on every scheduler run.
+                    if ($breach->wasRecentlyCreated) {
+                        Notifier::slaBreached($file, $breach->escalatedTo);
+                    }
 
                     $breached++;
                 }
