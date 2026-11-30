@@ -20,6 +20,7 @@ class LeaveRequest extends Model
     protected $fillable = [
         'user_id', 'leave_type_id', 'start_date', 'end_date', 'day_portion', 'days', 'reason',
         'status', 'current_level', 'leave_approval_rule_id', 'decided_at', 'cancelled_by',
+        'cancellation_requested_at', 'cancellation_reason',
     ];
 
     protected function casts(): array
@@ -29,6 +30,7 @@ class LeaveRequest extends Model
             'end_date' => 'date',
             'days' => 'float',
             'decided_at' => 'datetime',
+            'cancellation_requested_at' => 'datetime',
         ];
     }
 

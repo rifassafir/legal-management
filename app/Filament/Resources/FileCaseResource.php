@@ -66,7 +66,8 @@ class FileCaseResource extends Resource
     {
         return [
             'case_no', 'property_address', 'district', 'property_type', 'loan_type', 'sourced_by',
-            'client.name', 'client.phone', 'advocate.name', 'paralegal.name', 'template.name',
+            'client.name', 'client.phone', 'client.email', 'advocate.name', 'paralegal.name', 'caseWorker.name',
+            'template.name', 'sourcing_channel',
         ];
     }
 
@@ -108,6 +109,7 @@ class FileCaseResource extends Resource
                 ->orWhere('phone', 'like', $like)->orWhere('email', 'like', $like))
                 ->orWhereHas('advocate', fn (Builder $u) => $u->where('name', 'like', $like))
                 ->orWhereHas('paralegal', fn (Builder $u) => $u->where('name', 'like', $like))
+                ->orWhereHas('caseWorker', fn (Builder $u) => $u->where('name', 'like', $like))
                 ->orWhereHas('frontDeskUser', fn (Builder $u) => $u->where('name', 'like', $like))
                 ->orWhereHas('template', fn (Builder $t) => $t->where('name', 'like', $like)->orWhere('case_type', 'like', $like))
                 ->orWhereHas('currentStage', fn (Builder $st) => $st->where('name', 'like', $like));
@@ -170,9 +172,13 @@ class FileCaseResource extends Resource
                     'Takeover Loan' => 'Takeover Loan',
                     'Supplementary Legal Opinion' => 'Supplementary Legal Opinion',
                 ]),
+                // Sourcing: free text, but suggests values already used so the
+                // same person/channel is spelt the same way every time.
                 TextInput::make('sourcing_channel')->label('Sourcing Channel')
-                    ->placeholder('e.g. Bank DSA, Walk-in, Branch Referral'),
-                TextInput::make('sourced_by')->label('Sourced By')->placeholder('Agent / bank officer name'),
+                    ->placeholder('e.g. Bank DSA, Walk-in, Branch Referral')
+                    ->datalist(fn () => static::sourcingSuggestions('sourcing_channel', ['Bank DSA', 'Walk-in', 'Branch Referral'])),
+                TextInput::make('sourced_by')->label('Sourced By (person)')->placeholder('Agent / bank officer name')
+                    ->datalist(fn () => static::sourcingSuggestions('sourced_by')),
                 TextInput::make('property_address')->columnSpanFull(),
                 TextInput::make('district'),
                 TextInput::make('pincode')->maxLength(10),
@@ -181,6 +187,7 @@ class FileCaseResource extends Resource
                 Select::make('priority')->options(['Low' => 'Low', 'Medium' => 'Medium', 'High' => 'High'])->default('Medium'),
                 static::staffSelect('advocate_id', 'Advocate', 'advocate'),
                 static::staffSelect('paralegal_id', 'Paralegal', 'paralegal'),
+                static::caseWorkerSelect(),
                 Textarea::make('notes')->columnSpanFull(),
             ]),
         ]);
@@ -201,6 +208,120 @@ class FileCaseResource extends Resource
             ->options(fn (?FileCase $record) => $eligible($record)->orderBy('name')->pluck('name', 'id'))
             ->searchable()
             ->in(fn (?FileCase $record) => $eligible($record)->pluck('users.id')->all());
+    }
+
+    /** Distinct values already used, for consistent spelling (plus optional defaults). */
+    public static function sourcingSuggestions(string $column, array $defaults = []): array
+    {
+        $used = FileCase::whereNotNull($column)->where($column, '!=', '')->distinct()->orderBy($column)->pluck($column)->all();
+        $all = array_values(array_unique(array_merge($defaults, $used)));
+
+        return array_combine($all, $all);
+    }
+
+    /** Who may change a file's case worker after creation. */
+    public static function canReassignCaseWorker(): bool
+    {
+        return auth()->user()?->hasEffectivePermission('staff.manage') ?? false;
+    }
+
+    /** Active staff who can own files, labelled with role and phone. */
+    public static function caseWorkerOptions(?FileCase $record = null): array
+    {
+        $user = auth()->user();
+
+        return User::staff()
+            ->where(fn (Builder $q) => $q->where('status', 'active')
+                ->when($record?->case_worker_id, fn (Builder $q, $id) => $q->orWhere('users.id', $id)))
+            ->when($user?->isScoped(), fn (Builder $q) => $q->whereIn('branch_id', $user->scopedBranchIds()))
+            ->with('roles')
+            ->orderBy('name')
+            ->get()
+            ->mapWithKeys(fn (User $u) => [$u->id => $u->name
+                .' — '.str_replace('_', ' ', $u->roles->first()?->name ?? '')
+                .($u->phone ? ' · '.$u->phone : ' · no phone')])
+            ->all();
+    }
+
+    /**
+     * Case Worker: owns the file and is the client's immediate point of
+     * contact (shown on the pending-documents PDF). Required for new files;
+     * after creation only staff managers can change it (logged + notified).
+     */
+    protected static function caseWorkerSelect(): Select
+    {
+        return Select::make('case_worker_id')->label('Case Worker (owner & client POC)')
+            ->options(fn (?FileCase $record) => static::caseWorkerOptions($record))
+            ->in(fn (?FileCase $record) => array_keys(static::caseWorkerOptions($record)))
+            ->searchable()
+            ->required(fn (string $operation) => $operation === 'create')
+            ->default(fn () => auth()->user()->hasRole('case_worker') ? auth()->id() : null)
+            ->disabled(fn (string $operation) => $operation === 'edit' && ! static::canReassignCaseWorker())
+            ->live()
+            ->helperText(function (?string $state, string $operation) {
+                $phone = $state ? User::whereKey($state)->value('phone') : null;
+
+                return match (true) {
+                    $state && ! $phone => '⚠ This person has no phone number — add one under Staff & Admins; it is printed on client documents.',
+                    $operation === 'edit' && ! static::canReassignCaseWorker() => 'Only a manager can change the case worker.',
+                    default => 'Owns the file; clients are told to contact them first.',
+                };
+            });
+    }
+
+    protected static function caseWorkerForm(): array
+    {
+        return [
+            Select::make('case_worker_id')->label('New case worker')
+                ->options(fn () => static::caseWorkerOptions())->searchable()->required(),
+            TextInput::make('reason')->label('Reason (kept in the audit trail)')->maxLength(255),
+        ];
+    }
+
+    public static function changeCaseWorkerAction(): Action
+    {
+        return Action::make('change_case_worker')->label('Case worker')->icon('heroicon-o-user-circle')->color('gray')
+            ->iconButton()->tooltip('Change case worker')
+            ->visible(fn () => static::canReassignCaseWorker())
+            ->fillForm(fn (FileCase $record) => ['case_worker_id' => $record->case_worker_id])
+            ->form(static::caseWorkerForm())
+            ->action(function (FileCase $record, array $data) {
+                static::reassignCaseWorker(collect([$record]), (int) $data['case_worker_id'], $data['reason'] ?? null);
+                Notification::make()->title('Case worker updated')->success()->send();
+            });
+    }
+
+    /** Hand a whole caseload to someone else, e.g. when a case worker leaves. */
+    public static function changeCaseWorkerBulkAction(): \Filament\Tables\Actions\BulkAction
+    {
+        return \Filament\Tables\Actions\BulkAction::make('bulk_change_case_worker')->label('Change case worker')
+            ->icon('heroicon-o-user-circle')
+            ->visible(fn () => static::canReassignCaseWorker())
+            ->form(static::caseWorkerForm())
+            ->deselectRecordsAfterCompletion()
+            ->action(function (\Illuminate\Database\Eloquent\Collection $records, array $data) {
+                $changed = static::reassignCaseWorker($records, (int) $data['case_worker_id'], $data['reason'] ?? null);
+                Notification::make()->title("Case worker changed on {$changed} file(s)")->success()->send();
+            });
+    }
+
+    protected static function reassignCaseWorker(\Illuminate\Support\Collection $files, int $userId, ?string $reason): int
+    {
+        $changed = 0;
+        foreach ($files as $file) {
+            if ($file->case_worker_id === $userId) {
+                continue;
+            }
+            $file->update(['case_worker_id' => $userId]); // audited + new owner notified (FileCase model)
+            if (filled($reason)) {
+                activity('file_case')->performedOn($file)->causedBy(auth()->user())
+                    ->event('case_worker_changed')->withProperties(['reason' => $reason])
+                    ->log('Case worker change reason');
+            }
+            $changed++;
+        }
+
+        return $changed;
     }
 
     public static function table(Table $table): Table
@@ -229,6 +350,9 @@ class FileCaseResource extends Resource
                 }),
                 TextColumn::make('advocate.name')->label('Advocate')->toggleable()->placeholder('Unassigned'),
                 TextColumn::make('paralegal.name')->label('Paralegal')->toggleable()->placeholder('Unassigned'),
+                TextColumn::make('caseWorker.name')->label('Case Worker')->toggleable()
+                    ->placeholder('⚠ Not assigned')
+                    ->description(fn (FileCase $r) => $r->caseWorker?->phone),
                 TextColumn::make('sourced_by')->label('Sourced By')->toggleable(isToggledHiddenByDefault: true)->placeholder('—'),
                 TextColumn::make('updated_at')->since()->label('Updated')->sortable()
                     ->description(fn (FileCase $r) => $r->updater ? 'by '.$r->updater->name : null),
@@ -238,6 +362,15 @@ class FileCaseResource extends Resource
             ->filters([
                 Filter::make('assigned_to_me')->label('Assigned to me')->toggle()
                     ->query(fn (Builder $query) => $query->assignedTo(auth()->id())),
+                Filter::make('my_case_files')->label("I'm the case worker")->toggle()
+                    ->query(fn (Builder $query) => $query->where('case_worker_id', auth()->id())),
+                Filter::make('no_case_worker')->label('No case worker yet')->toggle()
+                    ->query(fn (Builder $query) => $query->whereNull('case_worker_id')),
+                SelectFilter::make('case_worker_id')->label('Case Worker')
+                    ->options(fn () => User::staff()->whereIn('id', FileCase::whereNotNull('case_worker_id')->select('case_worker_id'))->orderBy('name')->pluck('name', 'id'))
+                    ->searchable(),
+                SelectFilter::make('sourced_by')->label('Sourced By')
+                    ->options(fn () => static::sourcingSuggestions('sourced_by'))->searchable(),
                 Filter::make('sla_breached')->label('SLA breached')->toggle()
                     ->query(fn (Builder $query) => $query->slaBreached()),
                 Filter::make('completed_this_month')->label('Completed this month')->toggle()
@@ -258,8 +391,12 @@ class FileCaseResource extends Resource
                     ->options(fn () => User::role('paralegal')->pluck('name', 'id'))->searchable(),
                 SelectFilter::make('priority')->options(['Low' => 'Low', 'Medium' => 'Medium', 'High' => 'High']),
             ])
-            ->modifyQueryUsing(fn (Builder $query) => $query->with(['client', 'template', 'currentStage', 'advocate', 'paralegal', 'updater']))
+            ->modifyQueryUsing(fn (Builder $query) => $query->with(['client', 'template', 'currentStage', 'advocate', 'paralegal', 'caseWorker', 'updater']))
+            ->bulkActions([
+                static::changeCaseWorkerBulkAction(),
+            ])
             ->actions([
+                static::changeCaseWorkerAction(),
                 ViewAction::make(),
                 EditAction::make(),
                 Action::make('advance')

@@ -33,6 +33,9 @@ class DocumentsRelationManager extends RelationManager
     {
         return $form->schema([
             TextInput::make('name')->required()->placeholder('e.g. Encumbrance Certificate (30 yrs)'),
+            \Filament\Forms\Components\Textarea::make('notes')->label('Details / notes')->rows(2)
+                ->placeholder('e.g. Survey No. 123/4 — 2005 to date; original + 1 attested copy')
+                ->helperText('Printed next to the document on the client\'s pending list.'),
             DatePicker::make('requested_at')->label('Requested from client on')->native(false)
                 ->default(now())->maxDate(now()),
             Toggle::make('is_received')->label('Received')->default(false),
@@ -55,6 +58,11 @@ class DocumentsRelationManager extends RelationManager
             ->recordTitleAttribute('name')
             ->columns([
                 TextColumn::make('name')->weight('medium')->searchable(),
+                // Quick inline notes — saved as you leave the field.
+                \Filament\Tables\Columns\TextInputColumn::make('notes')->label('Details / notes')
+                    ->placeholder('Add details…')
+                    ->rules(['nullable', 'max:1000'])
+                    ->disabled(fn () => ! auth()->user()->hasEffectivePermission('files.edit')),
                 IconColumn::make('is_received')->boolean()->label('Received'),
                 TextColumn::make('requested_at')->label('Requested')->date('d M Y')->placeholder('—')->sortable(),
                 TextColumn::make('version')->badge(),

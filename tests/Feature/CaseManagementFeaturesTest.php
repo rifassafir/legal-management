@@ -217,6 +217,7 @@ class CaseManagementFeaturesTest extends TestCase
                 'workflow_template_id' => WorkflowTemplate::where('name', 'Registration — Sale Deed')->value('id'),
                 'property_type' => 'Residential',
                 'loan_type' => null,
+                'case_worker_id' => User::where('email', 'caseworker@lextrack.test')->value('id'),
             ])
             ->call('create')
             ->assertHasNoFormErrors();

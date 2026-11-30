@@ -28,6 +28,12 @@ class AppServiceProvider extends ServiceProvider
         Gate::policy(\App\Models\LeaveRequest::class, \App\Policies\LeaveRequestPolicy::class);
 
         $this->registerSecurityAuditListeners();
+
+        // Behind a TLS-terminating proxy / load balancer, make every
+        // generated link https when the app is configured for https.
+        if ($this->app->isProduction() && str_starts_with((string) config('app.url'), 'https://')) {
+            \Illuminate\Support\Facades\URL::forceScheme('https');
+        }
     }
 
     /**

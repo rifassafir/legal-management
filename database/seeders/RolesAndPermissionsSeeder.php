@@ -50,6 +50,11 @@ class RolesAndPermissionsSeeder extends Seeder
             'label' => 'Paralegal / Staff',
             'permissions' => ['files.view', 'files.edit', 'tasks.manage', 'clients.manage', 'appointments.manage'],
         ],
+        'case_worker' => [
+            'label' => 'Case Worker',
+            // Owns a caseload: works the files and delegates sub-tasks.
+            'permissions' => ['files.view', 'files.edit', 'tasks.manage', 'tasks.assign', 'clients.manage', 'appointments.manage'],
+        ],
         'quality_check' => [
             'label' => 'Quality Check (QC)',
             'permissions' => ['files.view', 'files.edit', 'files.approve', 'tasks.manage'],

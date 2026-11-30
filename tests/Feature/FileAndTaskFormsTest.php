@@ -61,6 +61,7 @@ class FileAndTaskFormsTest extends TestCase
             'priority' => 'High',
             'advocate_id' => $this->advocate->id,
             'paralegal_id' => $this->paralegal->id,
+            'case_worker_id' => User::where('email', 'caseworker@lextrack.test')->value('id'),
             'notes' => 'Client prefers morning appointments.',
         ];
     }

@@ -31,11 +31,12 @@ class TaskStatusChart extends ChartWidget
                 'data' => [
                     $counts['Pending'] ?? 0,
                     $counts['In Progress'] ?? 0,
+                    $counts['Paused'] ?? 0,
                     $counts['Completed'] ?? 0,
                 ],
-                'backgroundColor' => ['#9CA3AF', '#D3B463', '#3CB27E'],
+                'backgroundColor' => ['#9CA3AF', '#D3B463', '#60A5FA', '#3CB27E'],
             ]],
-            'labels' => ['Pending', 'In Progress', 'Completed'],
+            'labels' => ['Pending', 'In Progress', 'Paused', 'Completed'],
         ];
     }
 

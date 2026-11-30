@@ -27,6 +27,7 @@ class AuditTrail
     protected const LOOKUPS = [
         'advocate_id' => [User::class, 'name'],
         'paralegal_id' => [User::class, 'name'],
+        'case_worker_id' => [User::class, 'name'],
         'assignee_id' => [User::class, 'name'],
         'staff_id' => [User::class, 'name'],
         'reports_to_id' => [User::class, 'name'],
@@ -41,6 +42,7 @@ class AuditTrail
         'current_stage_id' => 'Stage',
         'workflow_stage_id' => 'Stage',
         'assignee_id' => 'Assigned to',
+        'case_worker_id' => 'Case worker',
         'staff_id' => 'Meeting with',
         'file_case_id' => 'File',
         'is_received' => 'Received',
@@ -147,7 +149,7 @@ class AuditTrail
     protected static function display(string $field, mixed $value): string
     {
         if ($value === null || $value === '') {
-            return in_array($field, ['advocate_id', 'paralegal_id', 'assignee_id', 'staff_id'], true) ? 'Unassigned' : '—';
+            return in_array($field, ['advocate_id', 'paralegal_id', 'case_worker_id', 'assignee_id', 'staff_id'], true) ? 'Unassigned' : '—';
         }
 
         if (isset(static::LOOKUPS[$field])) {

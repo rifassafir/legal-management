@@ -14,14 +14,14 @@ class FileDocument extends Model
     public function getActivitylogOptions(): LogOptions
     {
         return LogOptions::defaults()
-            ->logOnly(['name', 'is_received', 'version', 'requested_at'])
+            ->logOnly(['name', 'notes', 'is_received', 'version', 'requested_at'])
             ->logOnlyDirty()
             ->dontSubmitEmptyLogs()
             ->useLogName('document');
     }
 
     protected $fillable = [
-        'file_case_id', 'name', 'storage_path', 'checksum', 'version', 'is_received', 'uploaded_by',
+        'file_case_id', 'name', 'notes', 'storage_path', 'checksum', 'version', 'is_received', 'uploaded_by',
         'requested_at', 'client_notified_at',
     ];
 

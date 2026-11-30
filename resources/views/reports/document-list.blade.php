@@ -78,6 +78,15 @@
 
         .received-inline { color: var(--muted); }
 
+        .poc { display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+            margin: 0 0 6px; padding: 12px 14px; border: 2px solid var(--brand); border-radius: 8px; background: var(--brand-soft); break-inside: avoid; }
+        .poc-label { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--brand); font-weight: 700; }
+        .poc-name { font-size: 15px; font-weight: 700; }
+        .poc-role { font-weight: 500; color: var(--muted); font-size: 12px; }
+        .poc-contact { font-size: 13px; }
+        .poc-note { margin: 0; max-width: 320px; font-size: 11.5px; color: var(--ink); }
+        td.notes { color: var(--ink); font-size: 12px; overflow-wrap: anywhere; }
+
         footer.doc { margin-top: 28px; padding-top: 8px; border-top: 1px solid var(--line);
             display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: var(--muted); font-size: 11px; }
 
@@ -113,8 +122,8 @@
     <main class="sheet">
         <header class="doc">
             <div class="brand">
-                LexTrack Pro
-                <small>{{ $file->branch?->name ?? 'Property Legal Services' }}</small>
+                {{ config('firm.name') }}
+                <small>{{ $file->branch?->name ?? 'Property Legal Services' }}@if (config('firm.address')) · {{ config('firm.address') }}@endif</small>
             </div>
             <div>
                 <h1>{{ $scope === 'all' ? 'Document Checklist' : 'Pending Documents' }}</h1>
@@ -139,6 +148,34 @@
             @endif
         </dl>
 
+        {{-- Immediate point of contact: the file's case worker --}}
+        @php $cw = $file->caseWorker; @endphp
+        <section class="poc" aria-label="Your point of contact">
+            @if ($cw)
+                <div>
+                    <div class="poc-label">Your point of contact</div>
+                    <div class="poc-name">{{ $cw->name }} <span class="poc-role">· Case Worker</span></div>
+                    <div class="poc-contact">
+                        @if ($cw->phone) <strong>{{ $cw->phone }}</strong> @endif
+                        @if ($cw->phone && $cw->email) · @endif
+                        {{ $cw->email }}
+                    </div>
+                </div>
+                <p class="poc-note">
+                    For any question about this list, contact {{ \Illuminate\Support\Str::before($cw->name, ' ') ?: $cw->name }} directly first —
+                    please quote file <strong>{{ $file->case_no }}</strong>.
+                    @if (config('firm.phone')) If you cannot reach them, call our office on {{ config('firm.phone') }}. @endif
+                </p>
+            @else
+                <div>
+                    <div class="poc-label">Your point of contact</div>
+                    <div class="poc-name">{{ config('firm.name') }} office</div>
+                    <div class="poc-contact">{{ config('firm.phone') ?? '' }}</div>
+                </div>
+                <p class="poc-note">Please quote file <strong>{{ $file->case_no }}</strong> when you call.</p>
+            @endif
+        </section>
+
         <h2>Documents still required <span class="count">({{ $pending->count() }})</span></h2>
 
         @if ($pending->isEmpty())
@@ -149,6 +186,7 @@
                     <tr>
                         <th class="num">#</th>
                         <th>Document</th>
+                        <th>Details / notes</th>
                         <th class="date">Requested On</th>
                         <th class="tick">Submitted</th>
                     </tr>
@@ -158,6 +196,7 @@
                         <tr>
                             <td class="num">{{ $i + 1 }}</td>
                             <td class="doc-name">{{ $doc->name }}</td>
+                            <td class="notes">{{ $doc->notes ?: '—' }}</td>
                             <td class="date">{{ ($doc->requested_at ?? $doc->created_at)?->format('d M Y') ?? '—' }}</td>
                             <td class="tick"><span class="box" aria-label="Not yet submitted"></span></td>
                         </tr>
@@ -186,6 +225,7 @@
                         <tr>
                             <th class="num">#</th>
                             <th>Document</th>
+                            <th>Details / notes</th>
                             <th class="date">Received</th>
                             <th class="tick">Status</th>
                         </tr>
@@ -195,6 +235,7 @@
                             <tr>
                                 <td class="num">{{ $i + 1 }}</td>
                                 <td>{{ $doc->name }}</td>
+                                <td class="notes">{{ $doc->notes ?: '—' }}</td>
                                 <td class="date">{{ $doc->updated_at?->format('d M Y') ?? '—' }}</td>
                                 <td class="tick done">✓ Received</td>
                             </tr>
@@ -210,7 +251,7 @@
         @endif
 
         <footer class="doc">
-            <span>Prepared by {{ $generatedBy->name }}{{ $file->advocate ? ' · Advocate: '.$file->advocate->name : '' }}</span>
+            <span>Ref. {{ $file->case_no }} · Prepared by {{ $generatedBy->name }}{{ $file->advocate ? ' · Advocate: '.$file->advocate->name : '' }}</span>
             <span>Generated {{ $generatedAt->format('d M Y, h:i A') }}</span>
         </footer>
     </main>

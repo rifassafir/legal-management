@@ -62,6 +62,15 @@ class DemoDataSeeder extends Seeder
         );
         $qc->assignRole('quality_check');
 
+        $caseWorker = User::firstOrCreate(
+            ['email' => 'caseworker@lextrack.test'],
+            ['name' => 'Ritu Sharma', 'phone' => '+91-98480-22334', 'password' => Hash::make('password'), 'status' => 'active', 'branch_id' => $hyderabad->id]
+        );
+        $caseWorker->assignRole('case_worker');
+        if (! $caseWorker->reports_to_id) {
+            $caseWorker->update(['reports_to_id' => $manager->id]);
+        }
+
         // Reporting lines (used by leave approval: "reporting manager").
         // Only fills blanks so manual changes are kept on re-seed.
         foreach ([$paralegal, $frontDesk, $qc, $advocate] as $person) {
@@ -168,6 +177,13 @@ class DemoDataSeeder extends Seeder
                 'stage_entered_at' => now()->subHours(6),
             ]
         );
+
+        // Case worker = owner / client POC for the Hyderabad files.
+        foreach ([$file1, $file3] as $f) {
+            if (! $f->case_worker_id) {
+                $f->update(['case_worker_id' => $caseWorker->id]);
+            }
+        }
 
         Task::firstOrCreate(
             ['title' => 'Extract EC from Sub-Registrar', 'file_case_id' => $file1->id],

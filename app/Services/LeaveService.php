@@ -215,6 +215,16 @@ class LeaveService
         return $actor->isSuperAdmin() || $this->currentApprovers($request)->contains('id', $actor->id);
     }
 
+    /**
+     * Self-cancel cutoff: the start date at the configured time (default
+     * 00:00 — i.e. until the leave's first day begins). Set e.g.
+     * LEAVE_CANCEL_CUTOFF=09:30 to allow cancelling until office opening.
+     */
+    public function cancelCutoff(LeaveRequest $request): Carbon
+    {
+        return $request->start_date->copy()->setTimeFromTimeString(config('leave.cancel_cutoff', '00:00'));
+    }
+
     public function canCancel(User $actor, LeaveRequest $request): bool
     {
         if (! in_array($request->status, ['pending', 'approved'], true)) {
@@ -222,12 +232,120 @@ class LeaveService
         }
 
         if ($actor->isSuperAdmin()) {
+            return true; // override — always logged
+        }
+
+        // Your own, pending or approved, until the cutoff.
+        return $actor->id === $request->user_id && now()->lt($this->cancelCutoff($request));
+    }
+
+    /** After the cutoff the employee asks instead (unless the leave is already over). */
+    public function canRequestCancellation(User $actor, LeaveRequest $request): bool
+    {
+        return $actor->id === $request->user_id
+            && in_array($request->status, ['pending', 'approved'], true)
+            && $request->cancellation_requested_at === null
+            && now()->gte($this->cancelCutoff($request))
+            && $request->end_date->gte(today());
+    }
+
+    /** Who decides a cancellation request: whoever is approving it now, or whoever approved it. */
+    public function cancellationReviewers(LeaveRequest $request): Collection
+    {
+        $people = $request->status === 'pending'
+            ? $this->currentApprovers($request)
+            : User::whereIn('id', $request->approvals()->whereNotNull('acted_by')->pluck('acted_by'))->get();
+
+        $people = $people->filter(fn (User $u) => $u->status === 'active' && $u->id !== $request->user_id)->values();
+
+        return $people->isNotEmpty() ? $people : $this->administrators()->reject(fn ($u) => $u->id === $request->user_id)->values();
+    }
+
+    public function canReviewCancellation(User $actor, LeaveRequest $request): bool
+    {
+        if ($request->cancellation_requested_at === null || ! in_array($request->status, ['pending', 'approved'], true) || $actor->id === $request->user_id) {
+            return false;
+        }
+
+        if ($actor->isSuperAdmin() || $this->cancellationReviewers($request)->contains('id', $actor->id)) {
             return true;
         }
 
-        // Your own: any time while pending, or approved leave that hasn't started.
-        return $actor->id === $request->user_id
-            && ($request->status === 'pending' || $request->start_date->isAfter(today()));
+        return $actor->hasEffectivePermission('staff.manage')
+            && (! $actor->isScoped() || in_array($request->user->branch_id, $actor->scopedBranchIds(), true));
+    }
+
+    public function requestCancellation(LeaveRequest $request, User $actor, string $reason): LeaveRequest
+    {
+        if (! $this->canRequestCancellation($actor, $request)) {
+            throw ValidationException::withMessages(['status' => 'A cancellation request is not possible for this leave.']);
+        }
+        if (blank($reason)) {
+            throw ValidationException::withMessages(['reason' => 'Say why you need to cancel.']);
+        }
+
+        $request->update(['cancellation_requested_at' => now(), 'cancellation_reason' => $reason]);
+        $this->log($request, $actor, 'leave_cancellation_requested', 'Cancellation requested (after cutoff)', ['reason' => $reason]);
+        Notifier::leaveCancellationRequested($request->fresh(), $this->cancellationReviewers($request));
+
+        return $request->fresh();
+    }
+
+    /**
+     * Accept a cancellation request. Not started (or still pending) → cancel
+     * in full. Already under way → end it early: days taken stay as leave,
+     * today onwards is released back to the balance and attendance.
+     */
+    public function approveCancellation(LeaveRequest $request, User $actor, ?string $comment = null): LeaveRequest
+    {
+        if (! $this->canReviewCancellation($actor, $request)) {
+            throw ValidationException::withMessages(['status' => 'This cancellation request is not waiting on you.']);
+        }
+
+        $requester = $request->user;
+        $alreadyTaken = $request->status === 'approved' && today()->gt($request->start_date);
+        $lastTakenDay = $alreadyTaken ? $this->workingDates($request->start_date, today()->subDay())->last() : null;
+
+        if (! $lastTakenDay) {
+            // forceCancel() already tells the employee it's cancelled.
+            return $this->forceCancel($request, $actor, $comment ?? 'Cancellation request approved');
+        }
+
+        return DB::transaction(function () use ($request, $actor, $comment, $lastTakenDay, $requester) {
+            $oldEnd = $request->end_date->copy();
+            $request->update([
+                'end_date' => $lastTakenDay,
+                'days' => $this->countDays($request->start_date, $lastTakenDay, $request->day_portion),
+                'cancellation_requested_at' => null,
+                'cancellation_reason' => null,
+            ]);
+
+            StaffAttendance::where('leave_request_id', $request->id)->whereDate('work_date', '>', $lastTakenDay)->whereNull('clock_in')->delete();
+            StaffAttendance::where('leave_request_id', $request->id)->whereDate('work_date', '>', $lastTakenDay)->update(['leave_request_id' => null]);
+
+            $this->log($request, $actor, 'leave_curtailed', 'Leave ended early (cancellation request approved)', [
+                'was_until' => $oldEnd->format('d M Y'),
+                'now_until' => $lastTakenDay->format('d M Y'),
+                'comment' => $comment,
+            ]);
+            $result = $request->fresh();
+            Notifier::leaveCancellationDecided($result, 'curtailed', $actor, $comment, $requester);
+
+            return $result;
+        });
+    }
+
+    public function rejectCancellation(LeaveRequest $request, User $actor, string $comment): LeaveRequest
+    {
+        if (! $this->canReviewCancellation($actor, $request)) {
+            throw ValidationException::withMessages(['status' => 'This cancellation request is not waiting on you.']);
+        }
+
+        $request->update(['cancellation_requested_at' => null, 'cancellation_reason' => null]);
+        $this->log($request, $actor, 'leave_cancellation_rejected', 'Cancellation request declined', ['comment' => $comment]);
+        Notifier::leaveCancellationDecided($request->fresh(), 'rejected', $actor, $comment, $request->user);
+
+        return $request->fresh();
     }
 
     /** SQL version of "this is waiting on me" — for list tabs and the nav badge. */
@@ -402,16 +520,26 @@ class LeaveService
     public function cancel(LeaveRequest $request, User $actor, ?string $reason = null): LeaveRequest
     {
         if (! $this->canCancel($actor, $request)) {
-            throw ValidationException::withMessages(['status' => $request->status === 'approved'
-                ? 'Approved leave can only be cancelled before it starts. Ask an administrator.'
+            throw ValidationException::withMessages(['status' => $actor->id === $request->user_id
+                    && in_array($request->status, ['pending', 'approved'], true)
+                ? 'The cancellation cutoff ('.$this->cancelCutoff($request)->format('d M Y, H:i').') has passed — use "Request cancellation" instead.'
                 : 'This leave request can no longer be cancelled.']);
         }
 
+        return $this->forceCancel($request, $actor, $reason);
+    }
+
+    /** Cancel in full (permission already checked by the caller). */
+    protected function forceCancel(LeaveRequest $request, User $actor, ?string $reason): LeaveRequest
+    {
         $waitingOn = $request->status === 'pending' ? $this->currentApprovers($request) : collect();
 
         return DB::transaction(function () use ($request, $actor, $reason, $waitingOn) {
             $request->approvals()->whereIn('status', ['pending', 'waiting'])->update(['status' => 'skipped']);
-            $request->update(['status' => 'cancelled', 'decided_at' => now(), 'cancelled_by' => $actor->id]);
+            $request->update([
+                'status' => 'cancelled', 'decided_at' => now(), 'cancelled_by' => $actor->id,
+                'cancellation_requested_at' => null, 'cancellation_reason' => null,
+            ]);
             $this->removeFromAttendance($request);
 
             $this->log($request, $actor, 'leave_cancelled', 'Leave cancelled', array_filter(['reason' => $reason]));

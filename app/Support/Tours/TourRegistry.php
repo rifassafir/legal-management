@@ -152,7 +152,7 @@ class TourRegistry
                 'Pick Office / WFH / Field and <strong>Clock In</strong>. Use <strong>Start Break</strong> / <strong>End Break</strong> for breaks and <strong>Clock Out</strong> at the end of the day. <strong>Apply for leave</strong> is linked here too.'),
 
             static::step($dash, static::component(\App\Filament\Widgets\MyTasksWidget::class), 'My Tasks',
-                'Only work assigned to <em>you</em>, overdue first. Click a task to see its file, stage and assignment history; use ▶ to start and ✓ to complete.'),
+                'Only work assigned to <em>you</em>, overdue first. Click a task for its file, stage and history. ▶ starts the timer, ⏸ pauses it, ✓ completes. Starting another task pauses the current one automatically, so time is never counted twice.'),
 
             static::step($dash, '.fi-topbar-database-notifications-btn', 'Notifications',
                 'The bell tells you when something needs <em>you</em>: a task assigned to you, a file moved to your stage, an approval waiting on you, or a decision on your request.'),

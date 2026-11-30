@@ -54,6 +54,7 @@ class InlineClientCreationTest extends TestCase
         $page->fillForm([
             'workflow_template_id' => WorkflowTemplate::where('is_default', true)->value('id'),
             'property_type' => 'Residential',
+            'case_worker_id' => User::where('email', 'caseworker@lextrack.test')->value('id'),
         ])
             ->call('create')
             ->assertHasNoFormErrors();

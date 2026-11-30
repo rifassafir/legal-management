@@ -27,7 +27,7 @@ class FileCase extends Model
         'case_no', 'branch_id', 'client_id', 'workflow_template_id', 'current_stage_id',
         'property_type', 'loan_type', 'sourcing_channel', 'sourced_by',
         'property_address', 'district', 'pincode', 'bank_name', 'loan_amount',
-        'priority', 'status', 'advocate_id', 'paralegal_id', 'created_by', 'updated_by', 'front_desk_user_id',
+        'priority', 'status', 'advocate_id', 'paralegal_id', 'case_worker_id', 'created_by', 'updated_by', 'front_desk_user_id',
         'notes', 'stage_entered_at', 'completed_at',
     ];
 
@@ -46,11 +46,15 @@ class FileCase extends Model
         static::created(function (FileCase $file) {
             \App\Services\Notifier::fileAssigned($file, $file->advocate, 'advocate');
             \App\Services\Notifier::fileAssigned($file, $file->paralegal, 'paralegal');
+            \App\Services\Notifier::fileAssigned($file, $file->caseWorker, 'case worker');
         });
 
         static::updated(function (FileCase $file) {
             if ($file->wasChanged('advocate_id')) {
                 \App\Services\Notifier::fileAssigned($file, $file->advocate()->first(), 'advocate');
+            }
+            if ($file->wasChanged('case_worker_id')) {
+                \App\Services\Notifier::fileAssigned($file, $file->caseWorker()->first(), 'case worker');
             }
             if ($file->wasChanged('paralegal_id')) {
                 \App\Services\Notifier::fileAssigned($file, $file->paralegal()->first(), 'paralegal');
@@ -62,7 +66,7 @@ class FileCase extends Model
     {
         return LogOptions::defaults()
             ->logOnly([
-                'status', 'current_stage_id', 'priority', 'advocate_id', 'paralegal_id', 'client_id',
+                'status', 'current_stage_id', 'priority', 'advocate_id', 'paralegal_id', 'case_worker_id', 'client_id',
                 'property_type', 'loan_type', 'sourcing_channel', 'sourced_by', 'property_address',
                 'district', 'pincode', 'bank_name', 'loan_amount', 'notes',
             ])
@@ -99,6 +103,17 @@ class FileCase extends Model
     public function paralegal(): BelongsTo
     {
         return $this->belongsTo(User::class, 'paralegal_id');
+    }
+
+    /** Owner of the file and the client's immediate point of contact. */
+    public function caseWorker(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'case_worker_id');
+    }
+
+    public function timeEntries(): HasMany
+    {
+        return $this->hasMany(TaskTimeEntry::class);
     }
 
     public function documents(): HasMany
@@ -165,10 +180,12 @@ class FileCase extends Model
             ->whereBetween('completed_at', [now()->startOfMonth(), now()->endOfMonth()]);
     }
 
-    /** Files where the given user is the advocate or paralegal. */
+    /** Files where the given user is the advocate, paralegal or case worker. */
     public function scopeAssignedTo(Builder $query, int $userId): Builder
     {
-        return $query->where(fn (Builder $q) => $q->where('advocate_id', $userId)->orWhere('paralegal_id', $userId));
+        return $query->where(fn (Builder $q) => $q->where('advocate_id', $userId)
+            ->orWhere('paralegal_id', $userId)
+            ->orWhere('case_worker_id', $userId));
     }
 
     /**

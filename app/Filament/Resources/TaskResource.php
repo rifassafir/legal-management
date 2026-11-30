@@ -179,6 +179,8 @@ class TaskResource extends Resource
                 TextEntry::make('fileCase.client.name')->label('Client')->placeholder('—'),
                 TextEntry::make('fileCase.status')->label('File Status')->placeholder('—'),
                 TextEntry::make('fileCase.property_address')->label('Property')->placeholder('—'),
+                TextEntry::make('fileCase.caseWorker.name')->label('Case Worker (POC)')->placeholder('Not assigned')
+                    ->helperText(fn (Task $record) => $record->fileCase?->caseWorker?->phone),
             ]),
 
             Section::make('Assignment')->columns(3)->schema([
@@ -194,6 +196,27 @@ class TaskResource extends Resource
                     ->helperText(fn (Task $record) => $record->created_at?->format('d M Y, H:i')),
                 TextEntry::make('updater.name')->label('Last Updated By')->placeholder('—')
                     ->helperText(fn (Task $record) => $record->updated_at?->format('d M Y, H:i')),
+            ]),
+
+            Section::make('Time tracking')->columns(3)->schema([
+                TextEntry::make('active_time')->label('Active time')->weight('bold')
+                    ->state(fn (Task $record) => \App\Models\TaskTimeEntry::human($record->activeSeconds()))
+                    ->helperText(fn (Task $record) => $record->status === 'In Progress' ? '● Timer running' : null),
+                TextEntry::make('paused_time')->label('Paused / idle')
+                    ->state(fn (Task $record) => \App\Models\TaskTimeEntry::human($record->pausedSeconds()))
+                    ->helperText('Not counted as work'),
+                TextEntry::make('sessions_count')->label('Work sessions')
+                    ->state(fn (Task $record) => $record->timeEntries()->count()),
+                RepeatableEntry::make('timeEntries')->label('Sessions')->columnSpanFull()->contained(false)->columns(4)
+                    ->placeholder('Not started yet.')
+                    ->schema([
+                        TextEntry::make('user.name')->label('Worked by'),
+                        TextEntry::make('started_at')->label('From')->dateTime('d M, H:i'),
+                        TextEntry::make('ended_at')->label('To')->dateTime('d M, H:i')->placeholder('running…'),
+                        TextEntry::make('duration')->label('Duration')
+                            ->state(fn (\App\Models\TaskTimeEntry $record) => \App\Models\TaskTimeEntry::human($record->seconds()))
+                            ->helperText(fn (\App\Models\TaskTimeEntry $record) => \App\Models\TaskTimeEntry::END_REASONS[$record->end_reason] ?? null),
+                    ]),
             ]),
 
             Section::make('Assignment History')->collapsible()->schema([
@@ -236,20 +259,27 @@ class TaskResource extends Resource
                 $showFile ? TextColumn::make('fileCase.case_no')->label('File')->fontFamily('mono')->placeholder('—')
                     ->color('primary')
                     ->url(fn (Task $record) => $record->fileCase ? FileCaseResource::getUrl('view', ['record' => $record->fileCase]) : null)
-                    ->searchable()
+                    // File no. or client / party name
+                    ->searchable(query: fn (Builder $query, string $search) => $query->whereHas('fileCase', fn (Builder $f) => $f
+                        ->where('case_no', 'like', "%{$search}%")
+                        ->orWhereHas('client', fn (Builder $c) => $c->where('name', 'like', "%{$search}%"))))
                     ->description(fn (Task $record) => $record->fileCase?->client?->name) : null,
                 TextColumn::make('assignee.name')->label('Assigned To')->placeholder('Unassigned')
                     ->searchable()
                     ->description(fn (Task $record) => $record->assigner ? 'by '.$record->assigner->name : null),
                 TextColumn::make('status')->badge()->color(fn (string $state) => static::statusColor($state)),
                 TextColumn::make('priority')->badge()->color(fn (string $state) => static::priorityColor($state)),
+                TextColumn::make('time_spent')->label('Time')
+                    ->state(fn (Task $record) => \App\Models\TaskTimeEntry::human($record->timeEntries->sum(fn ($e) => $e->seconds())))
+                    ->description(fn (Task $record) => $record->status === 'In Progress' ? '● running' : null)
+                    ->color(fn (Task $record) => $record->status === 'In Progress' ? 'warning' : null),
                 TextColumn::make('due_date')->date('d M Y')->sortable()->placeholder('—')
                     ->color(fn (Task $record) => $record->isOverdue() ? 'danger' : null)
                     ->description(fn (Task $record) => $record->isOverdue() ? 'Overdue' : null),
                 TextColumn::make('updated_at')->label('Updated')->since()->sortable()->toggleable(isToggledHiddenByDefault: true)
                     ->description(fn (Task $record) => $record->updater ? 'by '.$record->updater->name : null),
             ])))
-            ->modifyQueryUsing(fn (Builder $query) => $query->with(['fileCase.client', 'stage', 'assignee', 'assigner', 'updater']))
+            ->modifyQueryUsing(fn (Builder $query) => $query->with(['fileCase.client', 'stage', 'assignee', 'assigner', 'updater', 'timeEntries']))
             // Clicking a row opens the details popup rather than navigating away.
             ->recordUrl(null)
             ->recordAction('details')
@@ -257,7 +287,8 @@ class TaskResource extends Resource
                 // Quick workflow actions as compact icons; Edit / Delete
                 // stay visible as labelled actions.
                 static::detailsAction()->iconButton()->tooltip('Details'),
-                static::startAction()->iconButton()->tooltip('Start'),
+                static::startAction()->iconButton()->tooltip(fn (Task $record) => $record->status === 'Paused' ? 'Resume' : 'Start'),
+                static::pauseAction()->iconButton()->tooltip('Pause'),
                 static::completeAction()->iconButton()->tooltip('Mark complete'),
                 $withEditActions ? static::reassignAction()->iconButton()->tooltip('Reassign') : null,
                 $withEditActions ? EditAction::make() : null,
@@ -281,16 +312,50 @@ class TaskResource extends Resource
             ->modalCancelActionLabel('Close');
     }
 
+    /**
+     * Start (Pending) / Resume (Paused). If the assignee already has another
+     * task running, the confirmation says it will be paused — one timer per
+     * person, so urgent work never bleeds into the task you left.
+     */
     public static function startAction(): Action
     {
+        $running = fn (Task $record) => $record->assignee_id
+            ? \App\Models\TaskTimeEntry::where('user_id', $record->assignee_id)->whereNull('ended_at')
+                ->where('task_id', '!=', $record->id)->with('task')->first()
+            : null;
+
         return Action::make('start')
-            ->label('Start')
+            ->label(fn (Task $record) => $record->status === 'Paused' ? 'Resume' : 'Start')
             ->icon('heroicon-o-play')
             ->color('warning')
-            ->visible(fn (Task $record) => $record->status === 'Pending' && $record->canBeWorkedBy(auth()->user()))
+            ->visible(fn (Task $record) => in_array($record->status, ['Pending', 'Paused'], true) && $record->canBeWorkedBy(auth()->user()))
+            ->requiresConfirmation(fn (Task $record) => $running($record) !== null)
+            ->modalHeading(fn (Task $record) => ($record->status === 'Paused' ? 'Resume' : 'Start').' this task?')
+            ->modalDescription(function (Task $record) use ($running) {
+                $other = $running($record);
+
+                return $other
+                    ? "\"{$other->task?->title}\" is running (".\App\Models\TaskTimeEntry::human($other->seconds()).' this session). It will be paused so its time stops counting.'
+                    : null;
+            })
             ->action(function (Task $record) {
+                $resuming = $record->status === 'Paused';
                 $record->update(['status' => 'In Progress']);
-                Notification::make()->title('Task started')->success()->send();
+                Notification::make()->title($resuming ? 'Task resumed — timer running' : 'Task started — timer running')->success()->send();
+            });
+    }
+
+    public static function pauseAction(): Action
+    {
+        return Action::make('pause')
+            ->label('Pause')
+            ->icon('heroicon-o-pause')
+            ->color('gray')
+            ->visible(fn (Task $record) => $record->status === 'In Progress' && $record->canBeWorkedBy(auth()->user()))
+            ->action(function (Task $record) {
+                $record->update(['status' => 'Paused']);
+                Notification::make()->title('Task paused — timer stopped')
+                    ->body('Worked so far: '.\App\Models\TaskTimeEntry::human($record->activeSeconds()))->success()->send();
             });
     }
 
@@ -348,7 +413,7 @@ class TaskResource extends Resource
     public static function statusColor(string $state): string
     {
         return match ($state) {
-            'Completed' => 'success', 'In Progress' => 'warning', default => 'gray',
+            'Completed' => 'success', 'In Progress' => 'warning', 'Paused' => 'info', default => 'gray',
         };
     }
 

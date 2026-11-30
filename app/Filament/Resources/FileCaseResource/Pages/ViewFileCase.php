@@ -55,6 +55,13 @@ class ViewFileCase extends ViewRecord
 
             Grid::make(2)->schema([
                 Section::make('Assignment & Sourcing')->columns(2)->columnSpan(1)->schema([
+                    TextEntry::make('caseWorker.name')->label('Case Worker (client POC)')->weight('bold')
+                        ->placeholder('⚠ Not assigned')
+                        ->helperText(fn (FileCase $record) => $record->caseWorker
+                            ? ($record->caseWorker->phone ?: '⚠ No phone number on file')
+                            : null)
+                        ->url(fn (FileCase $record) => $record->caseWorker?->phone ? 'tel:'.preg_replace('/[^0-9+]/', '', $record->caseWorker->phone) : null)
+                        ->columnSpanFull(),
                     TextEntry::make('advocate.name')->label('Advocate')->placeholder('Unassigned'),
                     TextEntry::make('paralegal.name')->label('Paralegal')->placeholder('Unassigned'),
                     TextEntry::make('sourced_by')->label('Sourced By')->placeholder('—'),
@@ -69,6 +76,23 @@ class ViewFileCase extends ViewRecord
                     TextEntry::make('updated_at')->label('Last Updated')->dateTime('d M Y, H:i'),
                 ]),
             ]),
+
+            Section::make('Time spent')->icon('heroicon-o-clock')->collapsible()
+                ->description('Hands-on task time from task timers (paused time excluded), and how long the file has spent in its stages.')
+                ->columns(3)
+                ->schema([
+                    TextEntry::make('hands_on')->label('Hands-on task time')->weight('bold')
+                        ->state(fn (FileCase $record) => \App\Models\TaskTimeEntry::human(
+                            $record->timeEntries()->get()->sum(fn ($e) => $e->seconds()))),
+                    TextEntry::make('by_person')->label('By person')
+                        ->state(fn (FileCase $record) => $record->timeEntries()->with('user')->get()
+                            ->groupBy('user_id')
+                            ->map(fn ($rows) => $rows->first()->user?->name.': '.\App\Models\TaskTimeEntry::human($rows->sum(fn ($e) => $e->seconds())))
+                            ->values()->all() ?: ['—'])
+                        ->listWithLineBreaks(),
+                    TextEntry::make('in_stages')->label('Time in stages (elapsed)')
+                        ->state(fn (FileCase $record) => \App\Models\StaffAttendance::formatMinutes($record->totalMinutesSpent())),
+                ]),
 
             Section::make('Audit Trail')->extraAttributes(['data-tour' => 'audit-trail'])
                 ->description('Every change to this file and its tasks, appointments and documents — who did it and when. Read-only.')

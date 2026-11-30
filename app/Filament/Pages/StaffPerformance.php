@@ -34,6 +34,20 @@ class StaffPerformance extends Page
     #[Url]
     public string $period = '90';
 
+    /** Staff member whose tasks & files are expanded (kept in the URL so it can be shared). */
+    #[Url]
+    public ?int $person = null;
+
+    #[Url]
+    public string $taskView = 'open';
+
+    #[Url]
+    public string $fileView = 'active';
+
+    public const TASK_VIEWS = ['open' => 'Open', 'overdue' => 'Overdue', 'completed' => 'Completed', 'all' => 'All'];
+
+    public const FILE_VIEWS = ['active' => 'Active', 'completed' => 'Completed', 'all' => 'All'];
+
     public static function shouldRegisterNavigation(): bool
     {
         $user = auth()->user();
@@ -56,6 +70,88 @@ class StaffPerformance extends Page
     protected function since(): ?Carbon
     {
         return $this->period === 'all' ? null : now()->subDays((int) $this->period)->startOfDay();
+    }
+
+    public function togglePerson(int $id): void
+    {
+        $this->person = $this->person === $id ? null : $id;
+        $this->taskView = 'open';
+        $this->fileView = 'active';
+    }
+
+    public function updatedTaskView(): void
+    {
+        $this->taskView = array_key_exists($this->taskView, self::TASK_VIEWS) ? $this->taskView : 'open';
+    }
+
+    public function updatedFileView(): void
+    {
+        $this->fileView = array_key_exists($this->fileView, self::FILE_VIEWS) ? $this->fileView : 'active';
+    }
+
+    /** The expanded person — only if they're on this (branch-scoped) list. */
+    public function selectedPerson(): ?User
+    {
+        return $this->person ? $this->staff()->firstWhere('id', $this->person) : null;
+    }
+
+    /** Counts per task status for the expanded person (all time — it's their current workload). */
+    public function personTaskCounts(User $person): array
+    {
+        $base = Task::where('assignee_id', $person->id);
+
+        return [
+            'Pending' => (clone $base)->where('status', 'Pending')->count(),
+            'In Progress' => (clone $base)->where('status', 'In Progress')->count(),
+            'Paused' => (clone $base)->where('status', 'Paused')->count(),
+            'Overdue' => (clone $base)->overdue()->count(),
+            'Completed' => (clone $base)->where('status', 'Completed')
+                ->when($this->since(), fn ($q, $since) => $q->where('completed_at', '>=', $since))->count(),
+        ];
+    }
+
+    public function personTasks(User $person): Collection
+    {
+        $since = $this->since();
+
+        return Task::where('assignee_id', $person->id)
+            ->with(['fileCase.client', 'stage', 'timeEntries', 'assigner'])
+            ->when($this->taskView === 'open', fn ($q) => $q->open())
+            ->when($this->taskView === 'overdue', fn ($q) => $q->overdue())
+            ->when($this->taskView === 'completed', fn ($q) => $q->where('status', 'Completed')
+                ->when($since, fn ($q) => $q->where('completed_at', '>=', $since)))
+            // Running first, then overdue / soonest due, undated last.
+            ->orderByRaw("CASE status WHEN 'In Progress' THEN 0 WHEN 'Paused' THEN 1 WHEN 'Pending' THEN 2 ELSE 3 END")
+            ->orderByRaw('CASE WHEN due_date IS NULL THEN 1 ELSE 0 END')
+            ->orderBy('due_date')
+            ->latest('completed_at')
+            ->limit(50)
+            ->get();
+    }
+
+    /** Files the person is on, with their role(s) on each. Branch-scoped like the registry. */
+    public function personFiles(User $person): Collection
+    {
+        $since = $this->since();
+
+        return \App\Filament\Resources\FileCaseResource::getEloquentQuery()
+            ->assignedTo($person->id)
+            ->with(['client', 'currentStage', 'template'])
+            ->withCount(['tasks as open_tasks_count' => fn ($q) => $q->open()->where('assignee_id', $person->id)])
+            ->when($this->fileView === 'active', fn ($q) => $q->active())
+            ->when($this->fileView === 'completed', fn ($q) => $q->where('status', 'Completed')
+                ->when($since, fn ($q) => $q->where('completed_at', '>=', $since)))
+            ->orderByRaw("CASE status WHEN 'Pending Clarification' THEN 0 WHEN 'Pending Approval' THEN 1 WHEN 'Completed' THEN 3 ELSE 2 END")
+            ->latest('updated_at')
+            ->limit(50)
+            ->get()
+            ->each(function (FileCase $f) use ($person) {
+                $f->setAttribute('person_roles', array_values(array_filter([
+                    $f->case_worker_id === $person->id ? 'Case Worker' : null,
+                    $f->advocate_id === $person->id ? 'Advocate' : null,
+                    $f->paralegal_id === $person->id ? 'Paralegal' : null,
+                ])));
+            });
     }
 
     protected function staff(): Collection
@@ -82,7 +178,8 @@ class StaffPerformance extends Page
             ->groupBy('assignee_id');
 
         $files = FileCase::where(fn ($q) => $q->whereIn('advocate_id', $ids)->orWhereIn('paralegal_id', $ids))
-            ->get(['id', 'advocate_id', 'paralegal_id', 'status', 'created_at', 'completed_at']);
+            ->orWhereIn('case_worker_id', $ids)
+            ->get(['id', 'advocate_id', 'paralegal_id', 'case_worker_id', 'status', 'created_at', 'completed_at']);
 
         $history = FileStageHistory::whereIn('handled_by', $ids)
             ->whereNotNull('duration_minutes')
@@ -92,11 +189,15 @@ class StaffPerformance extends Page
 
         $inPeriod = fn (?Carbon $date) => $date !== null && ($since === null || $date->gte($since));
 
-        return $staff->map(function (User $person) use ($tasks, $files, $history, $inPeriod) {
+        // Hands-on task time from timers (sessions never overlap per person,
+        // and paused time isn't in a session — so no double counting).
+        $taskSeconds = \App\Services\TaskTimer::secondsBy('user_id', $since, []);
+
+        return $staff->map(function (User $person) use ($tasks, $files, $history, $inPeriod, $taskSeconds) {
             /** @var Collection $mine */
             $mine = $tasks->get($person->id, collect());
 
-            $open = $mine->whereIn('status', ['Pending', 'In Progress']);
+            $open = $mine->whereIn('status', ['Pending', 'In Progress', 'Paused']);
             $overdue = $open->filter(fn (Task $t) => $t->due_date && $t->due_date->lt(today()));
 
             $assignedInPeriod = $mine->filter(fn (Task $t) => $inPeriod($t->assigned_at ?? $t->created_at));
@@ -110,7 +211,7 @@ class StaffPerformance extends Page
                 ->map(fn (Task $t) => $t->turnaroundHours())
                 ->filter(fn ($h) => $h !== null);
 
-            $myFiles = $files->filter(fn (FileCase $f) => $f->advocate_id === $person->id || $f->paralegal_id === $person->id);
+            $myFiles = $files->filter(fn (FileCase $f) => $f->advocate_id === $person->id || $f->paralegal_id === $person->id || $f->case_worker_id === $person->id);
             $filesCompleted = $myFiles->filter(fn (FileCase $f) => $f->status === 'Completed' && $inPeriod($f->completed_at));
             $fileTurnaround = $filesCompleted->map(fn (FileCase $f) => $f->created_at->diffInHours($f->completed_at) / 24);
 
@@ -129,6 +230,8 @@ class StaffPerformance extends Page
                 'on_time_rate' => $withDue->count() > 0 ? (int) round($onTime->count() / $withDue->count() * 100) : null,
                 'avg_task_hours' => $taskTurnaround->isNotEmpty() ? round($taskTurnaround->avg(), 1) : null,
                 'avg_file_days' => $fileTurnaround->isNotEmpty() ? round($fileTurnaround->avg(), 1) : null,
+                'task_seconds' => (int) ($taskSeconds[$person->id] ?? 0),
+                'case_files' => $myFiles->where('case_worker_id', $person->id)->where('status', '!=', 'Completed')->count(),
                 'stages_handled' => $stageRows->count(),
                 'avg_hours_per_stage' => $stageRows->isNotEmpty() ? round($stageRows->avg('duration_minutes') / 60, 1) : null,
             ];
@@ -184,6 +287,7 @@ class StaffPerformance extends Page
             'tasks_overdue' => $rows->sum('tasks_overdue'),
             'tasks_completed' => $rows->sum('tasks_completed'),
             'files_completed' => $rows->sum('files_completed'),
+            'task_seconds' => $rows->sum('task_seconds'),
             'avg_task_hours' => ($h = $rows->pluck('avg_task_hours')->filter()) ->isNotEmpty() ? round($h->avg(), 1) : null,
             'completion_rate' => $assigned > 0
                 ? (int) round($rows->sum(fn ($r) => ($r['completion_rate'] ?? 0) * $r['tasks_assigned']) / $assigned)

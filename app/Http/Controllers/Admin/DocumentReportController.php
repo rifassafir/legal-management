@@ -24,7 +24,7 @@ class DocumentReportController extends Controller
 
         $scope = $request->query('scope') === 'all' ? 'all' : 'pending';
 
-        $fileCase->load(['client', 'currentStage', 'template', 'advocate', 'paralegal', 'branch']);
+        $fileCase->load(['client', 'currentStage', 'template', 'advocate', 'paralegal', 'caseWorker.roles', 'branch']);
 
         $documents = $fileCase->documents()->orderBy('is_received')->orderBy('name')->get();
         $pending = $documents->where('is_received', false)->values();

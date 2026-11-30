@@ -95,6 +95,9 @@ class StaffAttendance extends Model
     {
         $this->endOpenBreak();
 
+        // Clocking out stops any task timer so overnight isn't counted as work.
+        app(\App\Services\TaskTimer::class)->pauseRunningFor($this->user_id, 'clock_out');
+
         $clockOut = now();
         $gross = $this->clock_in ? $this->clock_in->diffInMinutes($clockOut) : 0;
         $breakMinutes = (int) $this->breaks()->sum('duration_minutes');
@@ -125,6 +128,9 @@ class StaffAttendance extends Model
 
     public function startBreak(): StaffAttendanceBreak
     {
+        // Breaks aren't task time: pause whatever task is running.
+        app(\App\Services\TaskTimer::class)->pauseRunningFor($this->user_id, 'break');
+
         return $this->breaks()->create(['started_at' => now()]);
     }
 

@@ -232,6 +232,40 @@ class Notifier
         );
     }
 
+    public static function leaveCancellationRequested(\App\Models\LeaveRequest $leave, Collection $reviewers): void
+    {
+        static::send(
+            recipients: $reviewers,
+            title: "Leave cancellation requested: {$leave->user->name}",
+            body: "{$leave->leaveType->name} · {$leave->periodLabel()} · “".str($leave->cancellation_reason)->limit(80).'”',
+            url: static::leaveUrl($leave),
+            icon: 'heroicon-o-arrow-uturn-left',
+            color: 'warning',
+            actionLabel: 'Review',
+            except: $leave->user,
+        );
+    }
+
+    public static function leaveCancellationDecided(\App\Models\LeaveRequest $leave, string $decision, User $actor, ?string $comment, ?User $requester = null): void
+    {
+        [$title, $color] = match ($decision) {
+            'approved' => ['Leave cancelled as requested', 'success'],
+            'curtailed' => ['Leave ended early — now until '.$leave->end_date->format('d M'), 'success'],
+            default => ['Cancellation request declined', 'danger'],
+        };
+
+        static::send(
+            recipients: [$requester ?? $leave->user],
+            title: $title,
+            body: collect(["{$leave->leaveType->name} · by {$actor->name}", $comment ? '“'.str($comment)->limit(100).'”' : null])->filter()->implode(' · '),
+            url: static::leaveUrl($leave),
+            icon: 'heroicon-o-arrow-uturn-left',
+            color: $color,
+            actionLabel: 'View request',
+            except: $actor,
+        );
+    }
+
     protected static function leaveUrl(\App\Models\LeaveRequest $leave): string
     {
         return \App\Filament\Resources\LeaveRequestResource::getUrl('view', ['record' => $leave]);
@@ -269,10 +303,11 @@ class Notifier
             ->values();
     }
 
-    /** The people working a file: advocate, paralegal (and front desk / creator when it completes). */
+    /** The people working a file: case worker (owner), advocate, paralegal (+ front desk / creator on completion). */
     public static function fileTeam(FileCase $file, bool $includeFrontDesk = false): Collection
     {
         return collect([
+            $file->caseWorker,
             $file->advocate,
             $file->paralegal,
             $includeFrontDesk ? $file->frontDeskUser : null,

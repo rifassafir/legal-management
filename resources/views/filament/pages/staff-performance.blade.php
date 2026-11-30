@@ -24,7 +24,7 @@
     </div>
 
     {{-- Headline numbers --}}
-    <div class="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
+    <div class="grid grid-cols-2 gap-4 md:grid-cols-4 xl:grid-cols-7">
         @foreach ([
             ['Open tasks', $totals['tasks_open'], null],
             ['Overdue', $totals['tasks_overdue'], $totals['tasks_overdue'] > 0 ? 'text-rose-600 dark:text-rose-400' : null],
@@ -32,6 +32,7 @@
             ['Completion rate', $fmt($totals['completion_rate'], '%'), null],
             ['Avg task turnaround', $fmt($totals['avg_task_hours'], ' hrs'), null],
             ['Files completed', $totals['files_completed'], null],
+            ['Hands-on task time', \App\Models\TaskTimeEntry::human($totals['task_seconds']), null],
         ] as [$label, $value, $class])
             <div class="fi-section rounded-xl bg-white p-4 shadow-sm ring-1 ring-gray-950/5 dark:bg-gray-900 dark:ring-white/10">
                 <div class="text-xs font-medium text-gray-500 dark:text-gray-400">{{ $label }}</div>
@@ -41,7 +42,7 @@
     </div>
 
     {{-- Per person --}}
-    <x-filament::section heading="By staff member" description="Completion rate = share of tasks assigned in the period that are now complete. On-time = completed on or before the due date. Turnaround = assignment → completion.">
+    <x-filament::section heading="By staff member" description="Click a name to see that person's tasks (with status) and files right here. Completion rate = share of tasks assigned in the period that are now complete. On-time = completed on or before the due date. Turnaround = assignment → completion.">
         <div class="-mx-6 -mb-6 overflow-x-auto">
             <table class="w-full text-sm">
                 <thead>
@@ -56,21 +57,34 @@
                         <th class="p-3 text-center">Open / Done Files</th>
                         <th class="p-3 text-center">Avg File Turnaround</th>
                         <th class="p-3 text-center">Avg Hrs / Stage</th>
+                        <th class="p-3 text-center" title="From task timers; paused time excluded">Task Time</th>
+                        <th class="p-3 text-center">Case Files</th>
                     </tr>
                 </thead>
                 <tbody>
                     @forelse ($rows as $row)
-                        <tr class="border-b border-gray-50 dark:border-gray-800">
-                            <td class="p-3">
-                                <div class="flex items-center gap-2">
+                        @php $open = $person === $row['user']->id; @endphp
+                        <tr wire:key="staff-{{ $row['user']->id }}" @class([
+                            'border-b border-gray-50 dark:border-gray-800',
+                            'bg-primary-50/60 dark:bg-primary-500/5' => $open,
+                        ])>
+                            <td class="min-w-[13rem] p-3">
+                                <button type="button" wire:click="togglePerson({{ $row['user']->id }})"
+                                        aria-expanded="{{ $open ? 'true' : 'false' }}"
+                                        aria-controls="staff-detail-{{ $row['user']->id }}"
+                                        class="group flex items-center gap-2 rounded-md text-start outline-none focus-visible:ring-2 focus-visible:ring-primary-500">
+                                    <x-filament::icon icon="heroicon-m-chevron-right" @class([
+                                        'h-4 w-4 shrink-0 text-gray-400 transition-transform',
+                                        'rotate-90 text-primary-600' => $open,
+                                    ]) />
                                     <span class="flex h-7 w-7 items-center justify-center rounded-full bg-primary-100 text-xs font-bold text-primary-700 dark:bg-primary-900/40 dark:text-primary-400">
                                         {{ mb_substr($row['user']->name, 0, 1) }}
                                     </span>
-                                    <div>
-                                        <div class="font-medium text-gray-950 dark:text-white">{{ $row['user']->name }}</div>
-                                        <div class="text-xs capitalize text-gray-500">{{ str_replace('_', ' ', $row['role']) }}</div>
-                                    </div>
-                                </div>
+                                    <span>
+                                        <span class="block font-medium text-gray-950 group-hover:text-primary-600 dark:text-white dark:group-hover:text-primary-400">{{ $row['user']->name }}</span>
+                                        <span class="block whitespace-nowrap text-xs capitalize text-gray-500">{{ str_replace('_', ' ', $row['role']) }}</span>
+                                    </span>
+                                </button>
                             </td>
                             <td class="p-3 text-center tabular-nums">{{ $row['tasks_open'] }}</td>
                             <td class="p-3 text-center">
@@ -98,9 +112,25 @@
                             <td class="p-3 text-center tabular-nums">{{ $row['files_open'] }} / {{ $row['files_completed'] }}</td>
                             <td class="p-3 text-center tabular-nums text-gray-600 dark:text-gray-300">{{ $fmt($row['avg_file_days'], ' days') }}</td>
                             <td class="p-3 text-center tabular-nums text-gray-600 dark:text-gray-300" title="{{ $row['stages_handled'] }} stage visit(s)">{{ $fmt($row['avg_hours_per_stage'], ' hrs') }}</td>
+                            <td class="p-3 text-center tabular-nums">{{ $row['task_seconds'] ? \App\Models\TaskTimeEntry::human($row['task_seconds']) : '—' }}</td>
+                            <td class="p-3 text-center tabular-nums">{{ $row['case_files'] ?: '—' }}</td>
                         </tr>
+                        @if ($open && ($selected = $this->selectedPerson()))
+                            <tr id="staff-detail-{{ $selected->id }}" wire:key="staff-detail-{{ $selected->id }}" class="border-b border-gray-100 bg-gray-50/70 dark:border-gray-800 dark:bg-white/[0.02]">
+                                <td colspan="12" class="p-0">
+                                    {{-- The metrics table scrolls sideways; keep the panel pinned to
+                                         the visible width so both lists are always fully on screen. --}}
+                                    {{-- wire:ignore.self: keep the measured width when Livewire re-renders the lists --}}
+                                    <div wire:ignore.self class="sticky left-0 p-4"
+                                         x-data="{ fit() { const box = $el.closest('.overflow-x-auto'); if (box) $el.style.width = box.clientWidth + 'px'; } }"
+                                         x-init="fit()" x-on:resize.window.debounce.100ms="fit()">
+                                        @include('filament.pages.partials.staff-detail', ['who' => $selected])
+                                    </div>
+                                </td>
+                            </tr>
+                        @endif
                     @empty
-                        <tr><td colspan="10" class="p-6 text-center text-gray-400">No staff found.</td></tr>
+                        <tr><td colspan="12" class="p-6 text-center text-gray-400">No staff found.</td></tr>
                     @endforelse
                 </tbody>
             </table>

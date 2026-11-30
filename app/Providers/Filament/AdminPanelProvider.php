@@ -95,6 +95,7 @@ class AdminPanelProvider extends PanelProvider
             // host component at the end of <body>, "?" button in the top bar.
             ->renderHook(PanelsRenderHook::HEAD_END, fn () => auth()->check() ? view('filament.tour.script') : '')
             ->renderHook(PanelsRenderHook::BODY_END, fn () => auth()->check() ? view('filament.tour.host') : '')
+            ->renderHook(PanelsRenderHook::GLOBAL_SEARCH_AFTER, fn () => auth()->check() ? view('filament.timer-chip') : '')
             ->renderHook(PanelsRenderHook::GLOBAL_SEARCH_AFTER, fn () => auth()->check() ? view('filament.tour.help-button') : '')
             ->userMenuItems([
                 \Filament\Navigation\MenuItem::make()->label('Help & guided tours')->icon('heroicon-o-question-mark-circle')

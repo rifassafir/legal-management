@@ -84,6 +84,17 @@ class ViewUser extends ViewRecord
                 TextEntry::make('branch.name')->label('Branch')->placeholder('— org-wide —'),
                 TextEntry::make('manager.name')->label('Reports To')->placeholder('—'),
                 TextEntry::make('created_at')->label('Account Created')->dateTime('d M Y'),
+                TextEntry::make('caseload')->label('Case worker for')
+                    ->state(fn (User $record) => \App\Models\FileCase::where('case_worker_id', $record->id)->active()->count().' active file(s)')
+                    ->url(fn (User $record) => \App\Filament\Resources\FileCaseResource::getUrl('index', [
+                        'activeTab' => 'active', 'tableFilters' => ['case_worker_id' => ['value' => $record->id]],
+                    ])),
+                TextEntry::make('task_time_30d')->label('Task time (30 days)')
+                    ->state(fn (User $record) => \App\Models\TaskTimeEntry::human((int) (\App\Services\TaskTimer::secondsBy('user_id', now()->subDays(30))[$record->id] ?? 0)))
+                    ->helperText('From task timers; paused time excluded'),
+                TextEntry::make('running_task')->label('Working on now')
+                    ->state(fn (User $record) => app(\App\Services\TaskTimer::class)->runningFor($record)?->task?->title)
+                    ->placeholder('—'),
             ]),
 
             Section::make('Security')->icon('heroicon-o-lock-closed')->columns(4)

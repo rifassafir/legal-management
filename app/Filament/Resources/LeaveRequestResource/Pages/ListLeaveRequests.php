@@ -32,6 +32,8 @@ class ListLeaveRequests extends ListRecords
         $tabs = [
             'awaiting' => ['Awaiting My Approval', 'warning', fn (Builder $query) => $query->awaitingActionBy($me)],
             'mine' => ['My Requests', 'primary', fn (Builder $query) => $query->where('user_id', $me->id)],
+            'cancellations' => ['Cancellation Requests', 'warning', fn (Builder $query) => $query->whereNotNull('cancellation_requested_at')
+                ->whereIn('status', ['pending', 'approved'])],
         ];
 
         if ($me->hasEffectivePermission('staff.manage')) {

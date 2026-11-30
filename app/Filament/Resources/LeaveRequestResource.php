@@ -193,7 +193,8 @@ class LeaveRequestResource extends Resource
                 TextColumn::make('days')->formatStateUsing(fn ($state) => static::fmt((float) $state)),
                 TextColumn::make('status')->badge()
                     ->formatStateUsing(fn (string $state) => LeaveRequest::STATUSES[$state] ?? $state)
-                    ->color(fn (string $state) => static::statusColor($state)),
+                    ->color(fn (string $state) => static::statusColor($state))
+                    ->description(fn (LeaveRequest $r) => $r->cancellation_requested_at ? '↩ Cancellation requested' : null),
                 TextColumn::make('waiting_on')->label('Waiting On')
                     ->state(function (LeaveRequest $r) {
                         if ($r->status !== 'pending') {
@@ -216,6 +217,9 @@ class LeaveRequestResource extends Resource
                 static::approveAction(),
                 static::rejectAction(),
                 static::cancelAction(),
+                static::requestCancellationAction(),
+                static::approveCancellationAction(),
+                static::rejectCancellationAction(),
                 ViewAction::make()->iconButton(),
             ])
             ->defaultSort('created_at', 'desc');
@@ -268,6 +272,47 @@ class LeaveRequestResource extends Resource
             });
     }
 
+    public static function requestCancellationAction(): Action
+    {
+        return Action::make('request_cancellation')->label('Request cancellation')->icon('heroicon-o-arrow-uturn-left')->color('gray')
+            ->visible(fn (LeaveRequest $record) => static::service()->canRequestCancellation(auth()->user(), $record))
+            ->modalDescription(fn (LeaveRequest $record) => 'The self-cancel cutoff ('
+                .static::service()->cancelCutoff($record)->format('d M Y, H:i')
+                .') has passed, so your approver decides. If the leave has already begun, the days taken stay as leave.')
+            ->form([Textarea::make('reason')->label('Why do you need to cancel?')->required()->rows(2)])
+            ->action(function (LeaveRequest $record, array $data) {
+                static::service()->requestCancellation($record, auth()->user(), $data['reason']);
+                Notification::make()->title('Cancellation requested — your approver has been notified')->success()->send();
+            });
+    }
+
+    public static function approveCancellationAction(): Action
+    {
+        return Action::make('approve_cancellation')->label('Accept cancellation')->icon('heroicon-o-check')->color('success')
+            ->visible(fn (LeaveRequest $record) => static::service()->canReviewCancellation(auth()->user(), $record))
+            ->modalHeading(fn (LeaveRequest $record) => "Cancel {$record->user->name}'s leave?")
+            ->modalDescription(fn (LeaveRequest $record) => '“'.$record->cancellation_reason.'”  '
+                .($record->status === 'approved' && today()->gt($record->start_date)
+                    ? 'The leave has started: days already taken stay as leave; from today on is released.'
+                    : 'The whole leave will be cancelled and the days returned to the balance.'))
+            ->form([Textarea::make('comment')->label('Comment (optional)')->rows(2)])
+            ->action(function (LeaveRequest $record, array $data) {
+                $r = static::service()->approveCancellation($record, auth()->user(), $data['comment'] ?? null);
+                Notification::make()->success()->title($r->status === 'cancelled' ? 'Leave cancelled' : 'Leave ended early — now until '.$r->end_date->format('d M'))->send();
+            });
+    }
+
+    public static function rejectCancellationAction(): Action
+    {
+        return Action::make('reject_cancellation')->label('Decline cancellation')->icon('heroicon-o-x-mark')->color('danger')
+            ->visible(fn (LeaveRequest $record) => static::service()->canReviewCancellation(auth()->user(), $record))
+            ->form([Textarea::make('comment')->label('Reason (sent to the employee)')->required()->rows(2)])
+            ->action(function (LeaveRequest $record, array $data) {
+                static::service()->rejectCancellation($record, auth()->user(), $data['comment']);
+                Notification::make()->title('Cancellation request declined')->warning()->send();
+            });
+    }
+
     // ── Detail ────────────────────────────────────────────────────────
 
     public static function infolist(Infolist $infolist): Infolist
@@ -285,6 +330,12 @@ class LeaveRequestResource extends Resource
                 TextEntry::make('decided_at')->label('Decided')->dateTime('d M Y, H:i')->placeholder('—'),
                 TextEntry::make('rule.name')->label('Approval rule')->placeholder('Default (reporting manager)'),
                 TextEntry::make('reason')->columnSpanFull()->placeholder('—'),
+                TextEntry::make('cancellation_reason')->label('Cancellation requested')->columnSpanFull()->color('warning')
+                    ->visible(fn (LeaveRequest $r) => $r->cancellation_requested_at !== null)
+                    ->helperText(fn (LeaveRequest $r) => $r->cancellation_requested_at?->format('d M Y, H:i')),
+                TextEntry::make('cutoff')->label('Self-cancel until')
+                    ->state(fn (LeaveRequest $r) => static::service()->cancelCutoff($r)->format('d M Y, H:i'))
+                    ->visible(fn (LeaveRequest $r) => in_array($r->status, ['pending', 'approved'], true)),
                 TextEntry::make('balance')->label('Balance')->columnSpanFull()
                     ->state(function (LeaveRequest $r) {
                         $b = static::service()->balance($r->user, $r->leaveType, $r->start_date->year);

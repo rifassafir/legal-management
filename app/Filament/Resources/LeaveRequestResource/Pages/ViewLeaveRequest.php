@@ -36,6 +36,30 @@ class ViewLeaveRequest extends ViewRecord
                     $this->record->refresh();
                     Notification::make()->title('Leave rejected')->warning()->send();
                 }),
+            Action::make('request_cancellation')->label('Request cancellation')->icon('heroicon-o-arrow-uturn-left')->color('gray')
+                ->visible(fn () => $service()->canRequestCancellation(auth()->user(), $this->record))
+                ->form([Textarea::make('reason')->label('Why do you need to cancel?')->required()->rows(2)])
+                ->action(function (array $data) use ($service) {
+                    $service()->requestCancellation($this->record, auth()->user(), $data['reason']);
+                    $this->record->refresh();
+                    Notification::make()->title('Cancellation requested — your approver has been notified')->success()->send();
+                }),
+            Action::make('approve_cancellation')->label('Accept cancellation')->icon('heroicon-o-check')->color('success')
+                ->visible(fn () => $service()->canReviewCancellation(auth()->user(), $this->record))
+                ->form([Textarea::make('comment')->label('Comment (optional)')->rows(2)])
+                ->action(function (array $data) use ($service) {
+                    $service()->approveCancellation($this->record, auth()->user(), $data['comment'] ?? null);
+                    $this->record->refresh();
+                    Notification::make()->title('Cancellation accepted')->success()->send();
+                }),
+            Action::make('reject_cancellation')->label('Decline cancellation')->icon('heroicon-o-x-mark')->color('danger')
+                ->visible(fn () => $service()->canReviewCancellation(auth()->user(), $this->record))
+                ->form([Textarea::make('comment')->label('Reason (sent to the employee)')->required()->rows(2)])
+                ->action(function (array $data) use ($service) {
+                    $service()->rejectCancellation($this->record, auth()->user(), $data['comment']);
+                    $this->record->refresh();
+                    Notification::make()->title('Cancellation request declined')->warning()->send();
+                }),
             Action::make('cancel_leave')->label('Cancel leave')->icon('heroicon-o-no-symbol')->color('gray')
                 ->visible(fn () => $service()->canCancel(auth()->user(), $this->record))
                 ->requiresConfirmation()

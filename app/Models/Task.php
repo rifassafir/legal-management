@@ -14,7 +14,7 @@ class Task extends Model
 {
     use LogsActivity, TracksUserStamps;
 
-    public const STATUSES = ['Pending' => 'Pending', 'In Progress' => 'In Progress', 'Completed' => 'Completed'];
+    public const STATUSES = ['Pending' => 'Pending', 'In Progress' => 'In Progress', 'Paused' => 'Paused', 'Completed' => 'Completed'];
 
     public const PRIORITIES = ['Low' => 'Low', 'Medium' => 'Medium', 'High' => 'High'];
 
@@ -25,6 +25,12 @@ class Task extends Model
 
     /** Optional note recorded against the next assignment change (not persisted on the task). */
     public ?string $assignmentNote = null;
+
+    /** Transient: why the timer is stopping (auto_paused, break, clock_out…) — set by TaskTimer. */
+    public ?string $timerReason = null;
+
+    /** Transient: the task whose start auto-paused this one. */
+    public ?Task $timerCause = null;
 
     protected function casts(): array
     {
@@ -57,17 +63,34 @@ class Task extends Model
 
                 \App\Services\Notifier::taskAssigned($task);
             }
+
+            if ($task->status === 'In Progress') {
+                app(\App\Services\TaskTimer::class)->start($task);
+            }
         });
 
         static::updating(function (Task $task) {
             if ($task->isDirty('assignee_id')) {
                 $task->assigned_at = now();
                 $task->assigned_by = auth()->id() ?? $task->assigned_by;
+
+                // A running task handed to someone else pauses for the old
+                // assignee; the new one resumes it when they start.
+                if ($task->getOriginal('status') === 'In Progress' && ! $task->isDirty('status')) {
+                    $task->status = 'Paused';
+                    $task->timerReason = 'reassigned';
+                }
             }
             static::stampStatusTimes($task);
         });
 
         static::updated(function (Task $task) {
+            if ($task->wasChanged('status')) {
+                app(\App\Services\TaskTimer::class)->statusChanged($task, $task->getOriginal('status'));
+                $task->timerReason = null;
+                $task->timerCause = null;
+            }
+
             if ($task->wasChanged('assignee_id')) {
                 $task->assignments()->create([
                     'from_user_id' => $task->getOriginal('assignee_id'),
@@ -90,7 +113,7 @@ class Task extends Model
             return;
         }
 
-        if ($task->status === 'In Progress') {
+        if (in_array($task->status, ['In Progress', 'Paused'], true)) {
             $task->started_at ??= now();
             $task->completed_at = null;
             $task->completed_by = null;
@@ -138,6 +161,26 @@ class Task extends Model
         return $this->belongsTo(User::class, 'completed_by');
     }
 
+    public function timeEntries(): HasMany
+    {
+        return $this->hasMany(TaskTimeEntry::class)->orderBy('started_at');
+    }
+
+    public function runningEntry(): ?TaskTimeEntry
+    {
+        return $this->timeEntries()->whereNull('ended_at')->first();
+    }
+
+    public function activeSeconds(): int
+    {
+        return app(\App\Services\TaskTimer::class)->activeSeconds($this);
+    }
+
+    public function pausedSeconds(): int
+    {
+        return app(\App\Services\TaskTimer::class)->pausedSeconds($this);
+    }
+
     public function assignments(): HasMany
     {
         return $this->hasMany(TaskAssignment::class)->latest('id');
@@ -145,7 +188,7 @@ class Task extends Model
 
     public function scopeOpen(Builder $query): Builder
     {
-        return $query->whereIn('status', ['Pending', 'In Progress']);
+        return $query->whereIn('status', ['Pending', 'In Progress', 'Paused']);
     }
 
     public function scopeOverdue(Builder $query): Builder

@@ -27,6 +27,10 @@ class EditFileCase extends EditRecord
     {
         unset($data['workflow_template_id'], $data['case_no'], $data['current_stage_id'], $data['status']);
 
+        if (! FileCaseResource::canReassignCaseWorker()) {
+            unset($data['case_worker_id']);
+        }
+
         return $data;
     }
 
